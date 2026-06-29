@@ -1,5 +1,7 @@
 *.pth
 *.pt
+*.cache
+*.onnx
 *.jpg
 *.png
 *.tar.gz
@@ -10,3 +12,6 @@ __pycache__/
 experiments/results/
 results/
 samples/
+job_logs/
+weights/
+tokyo_detect/

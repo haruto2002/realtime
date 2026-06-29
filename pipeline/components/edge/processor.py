@@ -1,5 +1,6 @@
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -29,6 +30,15 @@ class MotProcessor:
         assert len(self.detectors) == len(self.trackers), (
             "The number of detectors and trackers must be the same"
         )
+        # run detectors concurrently: each detector uses its own CUDA stream so
+        # GPU work overlaps, and CPU-side pre/post-processing overlaps too.
+        self._detector_pool = (
+            ThreadPoolExecutor(
+                max_workers=len(self.detectors), thread_name_prefix="detector"
+            )
+            if len(self.detectors) > 1
+            else None
+        )
 
         self._pre_frame_set_ts: float = 0.0
         self._pre_submit_ts: float = 0.0
@@ -44,6 +54,8 @@ class MotProcessor:
         self.worker_thread.join(timeout=30.0)
         self.reader.stop()
         self.publisher.stop()
+        if self._detector_pool is not None:
+            self._detector_pool.shutdown(wait=False)
 
     def pipeline_worker(self):
         while not self.displayer.stopped:
@@ -128,11 +140,17 @@ class MotProcessor:
 
         return objects
 
-    @staticmethod
     def process_frame(
-        frame: np.ndarray, detectors: list[Detector], trackers: list[Tracker]
+        self, frame: np.ndarray, detectors: list[Detector], trackers: list[Tracker]
     ):
-        dets = [detector.infer(frame) for detector in detectors]
+        if self._detector_pool is not None:
+            dets = list(
+                self._detector_pool.map(
+                    lambda detector: detector.infer(frame), detectors
+                )
+            )
+        else:
+            dets = [detector.infer(frame) for detector in detectors]
         detected_ts = time.perf_counter()
 
         tracks = [

@@ -7,7 +7,7 @@ time_counter:
   save_dir: results
 
 reader:
-  _target_: pipeline.components.edge.reader.FFmpegVideoReader
+  _target_: pipeline.components.edge.reader.CV2VideoReader
   # source: rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_profile1
   source: samples/vid/videos/hanabi.mp4
   size: [500, 500]
@@ -55,6 +55,11 @@ worker:
         device: cpu
         conf_threshold: 0.01
         classes: [1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
+        half: true # FP16 on GPU (.pt path); no effect on CPU
+        # engine file: yolo26{size}[_{engine_res}][_int8].engine
+        engine_res: "FHD" # FHD=1088x1920 engine for 1920-long-side frames
+        engine_int8: false
+        use_trt: false # set true to load the engine above instead of the .pt
       devide_size: null
   trackers:
     - _target_: processor.components.Tracker

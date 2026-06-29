@@ -50,5 +50,4 @@ class EdgeApp:
         finally:
             self.worker.stop()
             self.reader.stop()
-            self.publisher.stop()
             self.time_counter.save()

@@ -1,3 +1,4 @@
+import os
 import queue
 import subprocess
 import threading
@@ -6,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
+import cv2
 import numpy as np
 
 from pipeline.components.edge.timer import TimeCounter
@@ -303,3 +305,247 @@ class FFmpegVideoReader:
                     print("[FFMPEG-ERR]", err)
         except Exception:
             pass
+
+
+class CV2VideoReader:
+    def __init__(
+        self,
+        time_counter: TimeCounter,
+        source: str,
+        size: Tuple[int, int],
+        ffmpeg_path: str = "ffmpeg",
+        output_fps: Optional[float] = None,
+        transport: Optional[str] = None,
+        frame_queue_maxsize: int = 0,
+        flush_on_queue_full: bool = True,
+    ):
+        self.time_counter = time_counter
+        self.source = source
+        self.is_rtsp = source.lower().startswith(("rtsp://", "rtsps://"))
+        self.w, self.h = size
+        self.ffmpeg_path = ffmpeg_path
+        self.output_fps = output_fps
+        self.transport = transport
+        self.frame_queue_maxsize = frame_queue_maxsize
+
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+        self._cap: Optional[cv2.VideoCapture] = None
+        self._thread: Optional[threading.Thread] = None
+        self._prev_ffmpeg_capture_options: Optional[str] = None
+
+        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_ts: float = 0.0
+        self._latest_seq: int = 0
+
+        self._frame_queue: Optional[queue.Queue[Tuple[np.ndarray, int, float]]] = None
+        if frame_queue_maxsize > 0:
+            self._frame_queue = queue.Queue(maxsize=frame_queue_maxsize)
+        self.flush_on_queue_full = flush_on_queue_full
+
+        self.stats = ReaderStats()
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._release_capture()
+        if self._thread:
+            self._thread.join(timeout=3.0)
+
+    def get_latest(self) -> Tuple[Optional[np.ndarray], int, float]:
+        with self._lock:
+            return self._latest_frame, self._latest_seq, self._latest_ts
+
+    def get_next(self) -> Tuple[Optional[np.ndarray], Optional[int], Optional[float]]:
+        if self._frame_queue is None:
+            raise RuntimeError(
+                "To use get_next, please set frame_queue_maxsize to 1 or higher."
+            )
+        try:
+            frame, seq, ts = self._frame_queue.get(timeout=0.2)
+            return frame, seq, ts
+        except queue.Empty:
+            return None, None, None
+
+    def _configure_ffmpeg_capture_options(self) -> None:
+        if not self.is_rtsp:
+            return
+        if self.transport is None:
+            raise ValueError("transport is required for RTSP source")
+        self._prev_ffmpeg_capture_options = os.environ.get(
+            "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+        )
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+            f"rtsp_transport;{self.transport}|fflags;nobuffer|flags;low_delay"
+        )
+
+    def _restore_ffmpeg_capture_options(self) -> None:
+        if not self.is_rtsp:
+            return
+        if self._prev_ffmpeg_capture_options is None:
+            os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
+        else:
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                self._prev_ffmpeg_capture_options
+            )
+        self._prev_ffmpeg_capture_options = None
+
+    def _open_capture(self) -> cv2.VideoCapture:
+        self._release_capture()
+
+        if not self.is_rtsp and not Path(self.source).exists():
+            raise FileNotFoundError(f"Video file not found: {self.source}")
+
+        self._configure_ffmpeg_capture_options()
+        cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
+        if self.is_rtsp:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        if not cap.isOpened():
+            self._restore_ffmpeg_capture_options()
+            raise RuntimeError(f"Failed to open video source: {self.source}")
+
+        self._cap = cap
+        self.stats.restarts += 1
+        return cap
+
+    def _release_capture(self) -> None:
+        cap = self._cap
+        self._cap = None
+        if cap is not None:
+            cap.release()
+        self._restore_ffmpeg_capture_options()
+
+    def _resolve_target_fps(self, cap: cv2.VideoCapture) -> Optional[float]:
+        if self.output_fps is not None and self.output_fps > 0:
+            return self.output_fps
+        if self.is_rtsp:
+            return None
+        native_fps = cap.get(cv2.CAP_PROP_FPS)
+        if native_fps and native_fps > 0:
+            return native_fps
+        return 30.0
+
+    def _reader_loop(self) -> None:
+        target_fps: Optional[float] = None
+        next_frame_ts = 0.0
+
+        while not self._stop.is_set():
+            start_ts = time.perf_counter()
+
+            if self._cap is None or not self._cap.isOpened():
+                try:
+                    self._open_capture()
+                    target_fps = self._resolve_target_fps(self._cap)
+                    next_frame_ts = 0.0
+                except Exception as exc:
+                    print(f"[CV2-ERR] {exc}")
+                    self.stats.read_fail += 1
+                    time.sleep(0.5)
+                    continue
+                time.sleep(0.5)
+
+            cap = self._cap
+            if cap is None or not cap.isOpened():
+                continue
+
+            if target_fps is not None and target_fps > 0 and next_frame_ts > 0:
+                wait = next_frame_ts - time.perf_counter()
+                if wait > 0:
+                    time.sleep(wait)
+
+            ret, raw_frame = cap.read()
+            arrived_ts = time.perf_counter()
+
+            if not ret or raw_frame is None:
+                self.stats.read_fail += 1
+                self._release_capture()
+                time.sleep(0.5)
+                continue
+
+            frame = cv2.resize(raw_frame, (self.w, self.h))
+            loaded_ts = time.perf_counter()
+
+            if self._latest_ts > 0:
+                interval = loaded_ts - self._latest_ts
+                fps = (1.0 / interval) if interval > 0 else None
+            else:
+                fps = None
+
+            with self._lock:
+                self._latest_frame = frame
+                self._latest_ts = loaded_ts
+                self._latest_seq += 1
+                self.stats.read_latest_frame_id = self._latest_seq
+                self.stats.read_frames += 1
+                seq = self._latest_seq
+                if seq == 1:
+                    print("Start reading frame!")
+
+            self._put_frame_queue((frame, seq, loaded_ts))
+            end_ts = time.perf_counter()
+
+            ts_logger = self.time_counter.add(seq)
+            ts_logger.frame_reader.start = start_ts
+            ts_logger.frame_reader.arrived = arrived_ts
+            ts_logger.frame_reader.loaded = loaded_ts
+            ts_logger.frame_reader.end = end_ts
+            ts_logger.frame_read_fps = fps
+
+            if target_fps is not None and target_fps > 0:
+                frame_interval = 1.0 / target_fps
+                if next_frame_ts <= 0:
+                    next_frame_ts = loaded_ts + frame_interval
+                else:
+                    next_frame_ts += frame_interval
+
+        self._release_capture()
+
+    def _put_frame_queue(self, item: tuple[np.ndarray, int, float]) -> None:
+        if self._frame_queue is None:
+            return
+
+        try:
+            self._frame_queue.put_nowait(item)
+            return
+        except queue.Full:
+            pass
+
+        if not self.flush_on_queue_full:
+            while not self._stop.is_set():
+                try:
+                    self._frame_queue.put(item, timeout=0.2)
+                    return
+                except queue.Full:
+                    continue
+            return
+
+        print(f"Flush frame queue ({self.stats.queue_full_flushes + 1})")
+        dropped = self._flush_frame_queue()
+        self.stats.queue_full_flushes += 1
+        self.stats.frames_dropped_on_queue_flush += dropped
+        try:
+            self._frame_queue.put_nowait(item)
+        except queue.Full:
+            raise RuntimeError(
+                "Failed to put item into frame queue even after flushing"
+            )
+
+    def _flush_frame_queue(self) -> int:
+        if self._frame_queue is None:
+            return 0
+        n = 0
+        while True:
+            try:
+                self._frame_queue.get_nowait()
+                n += 1
+            except queue.Empty:
+                break
+        return n

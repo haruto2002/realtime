@@ -1,13 +1,17 @@
 from pathlib import Path
 
-import albumentations as A
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from omegaconf import OmegaConf
 
 from processor.modules.detector.p2pnet.network.backbone import Backbone_VGG
 from processor.modules.detector.p2pnet.network.p2pnet import P2PNet
+
+# ImageNet stats used by albumentations' A.Normalize() defaults.
+_IMAGENET_MEAN = (0.485, 0.456, 0.406)
+_IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 class P2PNetDetector:
@@ -28,17 +32,35 @@ class P2PNetDetector:
         )
         self.cfg_path = cfg_path
         self.weight_path = weight_path
-        self.device = device
+        self.device = torch.device(device)
         self.dtype = getattr(torch, dtype) if isinstance(dtype, str) else dtype
+        if self.device.type == "cuda":
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
         self.detector = self.build_detector()
+        # pinned staging buffer reused across frames for fast H2D copies.
+        self._pinned: torch.Tensor | None = None
+        # dedicated stream so this detector can overlap with others on the GPU.
+        self._stream = (
+            torch.cuda.Stream(device=self.device)
+            if self.device.type == "cuda"
+            else None
+        )
         self.threshold = threshold
+        # mean/std as (1, 3, 1, 1) GPU tensors for fused normalization.
+        self._mean = torch.tensor(
+            _IMAGENET_MEAN, device=self.device, dtype=torch.float32
+        ).view(1, 3, 1, 1)
+        self._std = torch.tensor(
+            _IMAGENET_STD, device=self.device, dtype=torch.float32
+        ).view(1, 3, 1, 1)
         if img_size is not None:
             self.image_size = (int(img_size[0]), int(img_size[1]))
             self.resize_size = (
                 int(img_size[0] // 128 * 128),
                 int(img_size[1] // 128 * 128),
             )
-            self.transforms = self.build_transforms()
         else:
             self.image_size = None
 
@@ -55,82 +77,78 @@ class P2PNetDetector:
         model.eval()
         return model
 
-    def build_transforms(self):
-        return A.Compose(
-            [
-                A.Resize(
-                    self.resize_size[0],
-                    self.resize_size[1],
-                    interpolation=cv2.INTER_AREA,
-                ),
-                A.Normalize(p=1.0),
-            ],
-            keypoint_params=A.KeypointParams(format="xy"),
+    def _upload(self, img: np.ndarray) -> torch.Tensor:
+        """Host->device copy through a reusable pinned staging buffer.
+
+        Pageable H2D transfers of an 8K frame (~95 MB) dominate pre-processing;
+        staging through pinned memory roughly halves the upload cost and lets the
+        copy run asynchronously on the current stream.
+        """
+        src = torch.from_numpy(
+            img if img.flags["C_CONTIGUOUS"] else np.ascontiguousarray(img)
         )
+        if self.device.type != "cuda":
+            return src.to(self.device)
+        if self._pinned is None or self._pinned.shape != src.shape:
+            self._pinned = torch.empty_like(src, pin_memory=True)
+        self._pinned.copy_(src)
+        return self._pinned.to(self.device, non_blocking=True)
 
-    def transform(self, img):
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        transformed = self.transforms(image=img, keypoints=[])
-        transformed_img = transformed["image"]
-        input_img = np.array(transformed_img).astype(np.float32).transpose((2, 0, 1))
-        input_img = torch.from_numpy(input_img)
-        return input_img
+    def preprocess(self, img: np.ndarray):
+        """GPU pre-processing: BGR uint8 (H,W,3) -> normalized (1,3,h,w) tensor.
 
-    def preprocess(self, img):
+        Replaces the old CPU albumentations path (cv2 BGR2RGB + INTER_AREA resize
+        + Normalize) which was the dominant cost at 8K. Everything runs on the GPU
+        after a single uint8 host->device copy.
+        """
         if self.image_size is None:
             self.image_size = img.shape[:2]
             self.resize_size = (
                 int(self.image_size[0] // 128 * 128),
                 int(self.image_size[1] // 128 * 128),
             )
-            self.transforms = self.build_transforms()
 
-        transformed_img = self.transform(img)
-        input_img = transformed_img.unsqueeze(0).to(self.device)
-        return input_img
+        t = self._upload(img)
+        # BGR -> RGB while still uint8 (4x less memory traffic than after float()).
+        t = t.flip(-1)
+        t = t.permute(2, 0, 1).unsqueeze(0).float()  # (1,3,H,W) RGB
+        # area resampling matches cv2.INTER_AREA for downsampling.
+        t = F.interpolate(t, size=self.resize_size, mode="area")
+        t = t.div_(255.0).sub_(self._mean).div_(self._std)
+        return t
 
     def infer(self, image: np.ndarray):
+        if self._stream is not None:
+            # blocking .cpu() in post_process syncs this stream before returning.
+            with torch.cuda.stream(self._stream):
+                return self._infer(image)
+        return self._infer(image)
+
+    def _infer(self, image: np.ndarray):
         input = self.preprocess(image)
-        with torch.no_grad(), torch.autocast(self.device, dtype=self.dtype):
+        with torch.no_grad(), torch.autocast(self.device.type, dtype=self.dtype):
             outputs = self.detector(input)
-            outputs_scores = (
-                torch.nn.functional.softmax(outputs["pred_logits"], -1)[:, :, 1]
-                .detach()
-                .cpu()
-                .numpy()
-            )
-            outputs_points = outputs["pred_points"].detach().cpu().numpy()
-            result = self.post_process(
-                outputs_scores[0],
-                outputs_points[0],
-                self.resize_size,
-                self.image_size,
-            )
-            return result
+            scores = torch.softmax(outputs["pred_logits"], dim=-1)[0, :, 1]
+            points = outputs["pred_points"][0]
+            return self.post_process(scores, points)
 
-    def post_process(
-        self,
-        scores,
-        points,
-        resize_size,
-        image_size,
-    ):
-        points = points[scores > self.threshold]
-        scores = scores[scores > self.threshold]
-        inverted_detect_points = self.invert_transform_points(
-            image_size, resize_size, points
-        )
-        result = np.concatenate(
-            [inverted_detect_points, np.expand_dims(scores, -1)], axis=1
-        )
-        return result
+    def post_process(self, scores: torch.Tensor, points: torch.Tensor):
+        """Filter by threshold on the GPU, then move only survivors to CPU.
 
-    def invert_transform_points(self, raw_size, resize_size, points):
-        ratio_height = raw_size[0] / resize_size[0]
-        ratio_width = raw_size[1] / resize_size[1]
-        points[:, 0] *= ratio_width
-        points[:, 1] *= ratio_height
-        return points
+        Avoids transferring the full ~2M anchor points every frame.
+        """
+        keep = scores > self.threshold
+        points = points[keep].float()
+        scores = scores[keep].float()
+        # invert the resize on the GPU before the (small) copy to host.
+        ratio_h = self.image_size[0] / self.resize_size[0]
+        ratio_w = self.image_size[1] / self.resize_size[1]
+        scale = torch.tensor(
+            [ratio_w, ratio_h], device=points.device, dtype=points.dtype
+        )
+        points = points * scale
+        result = torch.cat([points, scores.unsqueeze(-1)], dim=1)
+        return result.cpu().numpy()
 
     def display_result(self, image: np.ndarray, result: np.ndarray):
         for x, y, score in result:
