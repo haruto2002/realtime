@@ -5,40 +5,32 @@ from typing import Optional
 
 import paho.mqtt.client as mqtt
 
-BROKER_HOST = "localhost"
-BROKER_PORT = 1883
-
-SUB_TOPIC = "camera/+"
+from pipeline.components.aggregation.displayer import TimeSyncDisplayer
 
 
 class Subscriber:
-    """
-    MQTT Subscriber.
-
-    - `camera/<camera_id>` の `<camera_id>` ごとに固定長バッファを保持します
-    - `get_tail(camera_id)` で直近データ列を取得できます
-    """
-
     def __init__(
         self,
-        broker_host: str = BROKER_HOST,
-        broker_port: int = BROKER_PORT,
-        sub_topic: str = SUB_TOPIC,
-        buffer_num: int = 100,
-        tail_frame_num: int = 30,
+        broker_host: str,
+        broker_port: int,
+        sub_topic: str,
+        sync_freq: float,
+        displayer: TimeSyncDisplayer,
     ):
         self.broker_host = broker_host
         self.broker_port = broker_port
         self.sub_topic = sub_topic
-        self.buffer_num = buffer_num
-        self.tail_frame_num = tail_frame_num
+        self.sync_freq = sync_freq
+        self.displayer = displayer
+        self.buffer_num = displayer.tail_frame_num
+
+        self.target_timestamp = None
+        self.camera_ids: set[str] = set()
 
         self._lock = threading.Lock()
         self._buffers: dict[str, deque[dict]] = {}
 
         self._client: Optional[mqtt.Client] = None
-
-        self.stop_event = threading.Event()
 
     def _topic_to_camera_id(self, topic: str) -> str:
         parts = topic.split("/")
@@ -69,7 +61,23 @@ class Subscriber:
             if buf is None:
                 buf = deque(maxlen=self.buffer_num)
                 self._buffers[camera_id] = buf
+                self.camera_ids.add(camera_id)
+                self.target_timestamp = data["timestamp"]
+                print(f"[SUB] {camera_id} Started at {data['timestamp']}")
             buf.append(data)
+            if self.target_timestamp <= data["timestamp"]:
+                filled = self.displayer.submit(
+                    self.target_timestamp, camera_id, list(buf), self.camera_ids
+                )
+                if filled:
+                    self.target_timestamp = data["timestamp"] + self.sync_freq
+                    print(
+                        f"[SUB] {camera_id} submitted at {self.target_timestamp} ({data['timestamp']}) and Sync Success"
+                    )
+                else:
+                    print(
+                        f"[SUB] {camera_id} submitted at {self.target_timestamp} ({data['timestamp']}) and Sync still waiting"
+                    )
 
     def start(self):
         sub_client = mqtt.Client(client_id="local_test_subscriber")
@@ -92,27 +100,3 @@ class Subscriber:
             return
         client.loop_stop()
         client.disconnect()
-        self.stop_event.set()
-
-    def get_target_timestamp_tail(
-        self, camera_id: str, target_timestamp: float
-    ) -> Optional[list[dict]]:
-        with self._lock:
-            buf = self._buffers.get(camera_id)
-            if not buf:
-                return None
-            if buf[-1]["timestamp"] < target_timestamp:
-                return None
-            for i, data in enumerate(buf):
-                if data["timestamp"] >= target_timestamp:
-                    return list(buf)[max(0, i - self.tail_frame_num) : i + 1]
-            return None
-
-    def get_camera_ids(self) -> list[str]:
-        with self._lock:
-            return list(self._buffers.keys())
-
-
-if __name__ == "__main__":
-    subscriber = Subscriber()
-    subscriber.start()

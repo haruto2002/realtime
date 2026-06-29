@@ -22,9 +22,11 @@ class ByteTrackTracker:
         match_thresh: float,
         mot20: bool,
         frame_rate: int,
+        line_thickness: int = 3,
     ):
         args = ByteTrackArgs(track_thresh, track_buffer, match_thresh, mot20)
         self.tracker = BYTETracker(args, frame_rate=frame_rate)
+        self.line_thickness = line_thickness
 
     def update(self, dets: np.ndarray):
         """
@@ -33,7 +35,6 @@ class ByteTrackTracker:
         return "bbox", self.tracker.update(dets)
 
     def draw(self, image, tracks):
-        line_thickness = 3
         for i, track in enumerate(tracks):
             # x1, y1, w, h = track.tlwh
             # ntbox = tuple(map(int, (x1, y1, x1 + w, y1 + h)))
@@ -45,7 +46,7 @@ class ByteTrackTracker:
                 (int(x1), int(y1)),
                 (int(x2), int(y2)),
                 color=color,
-                thickness=line_thickness,
+                thickness=self.line_thickness,
             )
         return image
 

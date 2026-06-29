@@ -1,12 +1,14 @@
 *.pth
 *.pt
-*.jpg
+/*.jpg
 *.png
+/*.mp4
 *.tar.gz
-*.mp4
 __pycache__/
 *tmp*
 
 experiments/results/
 results/
 samples/
+received_synced_data/
+debug*

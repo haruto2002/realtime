@@ -23,11 +23,13 @@ class PointByteTrackTracker:
         match_thresh: float,
         distance_metric: str,
         frame_rate: int,
+        point_size: int = 3,
     ):
         args = PointByteTrackArgs(
             track_thresh, track_buffer, match_thresh, distance_metric
         )
         self.tracker = PointBYTETracker(args, frame_rate=frame_rate)
+        self.point_size = point_size
 
     def update(self, dets: np.ndarray):
         """
@@ -36,12 +38,11 @@ class PointByteTrackTracker:
         return "point", self.tracker.update(dets)
 
     def draw(self, image, tracks):
-        point_size = 5 * 2
         for i, track in enumerate(tracks):
             x, y = track.point
             obj_id = track.track_id
             color = self.get_color(abs(obj_id))
-            cv2.circle(image, (int(x), int(y)), point_size, color, -1)
+            cv2.circle(image, (int(x), int(y)), self.point_size, color, -1)
 
         return image
 
