@@ -27,7 +27,7 @@ displayer:
 
 publisher:
   _target_: pipeline.components.edge.publisher.Publisher
-  broker_host: 192.168.0.20
+  broker_host: 192.168.0.100
   broker_port: 1883
   camera_id: worldporter
   pc_id: edge01

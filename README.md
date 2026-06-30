@@ -9,6 +9,7 @@ or
 ```
 mosquitto -v -c mosquitto.conf
 ```
+edge.yamlとaggregation.yamlで broker_host: 192.168.0.100 に指定　＋　mosquitto.confも合わせる
 
 ### Terminal2(subscriber): 
 ```

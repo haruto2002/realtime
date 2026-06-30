@@ -14,7 +14,7 @@ displayer:
 
 subscriber:
   _target_: pipeline.components.aggregation.subscriber.Subscriber
-  broker_host: 192.168.0.20
+  broker_host: 192.168.0.100
   broker_port: 1883
   sub_topic: camera/+
   sync_freq: 1.0
