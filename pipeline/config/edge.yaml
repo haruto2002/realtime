@@ -27,10 +27,10 @@ displayer:
 
 publisher:
   _target_: pipeline.components.edge.publisher.Publisher
-  broker_host: localhost
+  broker_host: 192.168.0.20
   broker_port: 1883
   camera_id: worldporter
-  pc_id: localhost
+  pc_id: edge01
 
 # MOT worker
 worker:
@@ -54,7 +54,7 @@ worker:
     #     img_long_side: 640
     #     device: cpu
     #     conf_threshold: 0.01
-    #     classes: [0, 1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
+    #     classes: [1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
     #   devide_size: null
   trackers:
     - _target_: processor.components.Tracker

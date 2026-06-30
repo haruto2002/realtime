@@ -2,14 +2,6 @@
 _target_: pipeline.aggregation_app.AggregationApp
 _recursive_: false
 
-# displayer:
-#   _target_: pipeline.components.aggregation.map_displayer.TimeSyncDisplayer
-#   path2all_map: /Users/haruto/Desktop/yokohama_202508/venue_data/all/all_map.jpg
-#   path2config_dir: map_config/yokohama_2020508/multi
-#   places: ["worldporter"] #["worldporter", "akarenga", "chosha", "kokusaibashi"]
-#   scale: 2.0
-#   sync_freq: 1.0
-
 displayer:
   _target_: pipeline.components.aggregation.displayer.TimeSyncDisplayer
   dashboard:
@@ -22,7 +14,7 @@ displayer:
 
 subscriber:
   _target_: pipeline.components.aggregation.subscriber.Subscriber
-  broker_host: localhost
+  broker_host: 192.168.0.20
   broker_port: 1883
   sub_topic: camera/+
   sync_freq: 1.0

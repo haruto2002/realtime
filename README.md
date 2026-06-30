@@ -5,6 +5,10 @@ Terminal1(brocker):
 ```
 mosquitto -v
 ```
+or
+```
+mosquitto -v -c mosquitto.conf
+```
 
 Terminal2(subscriber): 
 ```
