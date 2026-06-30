@@ -5,11 +5,9 @@
 /*.mp4
 *.tar.gz
 __pycache__/
-*tmp*
 uv.lock
-
-experiments/results/
-results/
+.DS_Store
+.vscode
 samples/
 received_synced_data/
-debug*
+tmp*
