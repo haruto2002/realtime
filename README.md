@@ -1,7 +1,7 @@
 # 混雑状況把握システム（マルチカメラ、リアルタイム）
 
 ## 実行方法 
-Terminal1(brocker):
+### Terminal1(brocker):
 ```
 mosquitto -v
 ```
@@ -10,13 +10,13 @@ or
 mosquitto -v -c mosquitto.conf
 ```
 
-Terminal2(subscriber): 
+### Terminal2(subscriber): 
 ```
 uv run python run.py --cfg pipeline/config/edge.yaml
 ```
 ※複数PCから叩く想定
 
-Terminal3(publisher)
+### Terminal3(publisher)
 ```
 uv run python run.py --cfg pipeline/config/aggregation.yaml
 ```
