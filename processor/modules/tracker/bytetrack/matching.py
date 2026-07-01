@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import lap
 import numpy as np
 import scipy

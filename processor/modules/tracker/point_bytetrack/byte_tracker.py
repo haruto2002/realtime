@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 
 from processor.modules.tracker.point_bytetrack.basetrack import BaseTrack, TrackState

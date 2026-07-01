@@ -1,9 +1,9 @@
 [project]
-name = "realtime"
-version = "2026.04"
-description = "Realtime-Processing-System-for-Crowd-Analysis"
+name = "jetson"
+version = "2026.07"
+description = "Realtime-Processing-System-for-Crowd-Analysis for jetson"
 readme = "README.md"
-requires-python = ">=3.12.8,<3.13"
+requires-python = ">=3.8,<3.9"
 authors = [
   { name = "Haruto Nakayama", email = "nakayama.haruto@aist.go.jp" }
 ]
@@ -11,35 +11,39 @@ license = { file = "LICENSE" }
 
 dependencies = [
   "matplotlib",
-  "lightning",
   "numpy",
   "PyYAML",
-  "torch",
-  "torchaudio",
-  "torchmetrics",
-  "torchvision",
+
+  # Jetson AGX Orin / JetPack 5.1.2 / Python 3.8
+  "torch @ https://developer.download.nvidia.com/compute/redist/jp/v512/pytorch/torch-2.1.0a0+41361538.nv23.06-cp38-cp38-linux_aarch64.whl",
+
+  # ultralytics が torchvision を要求するため必要
+  # torch 2.1.x に対応する torchvision 0.16 系に固定する
+  "torchvision==0.16.1",
+
   "hydra-core",
   "omegaconf",
   "tqdm",
   "pydantic",
-  "timm",
-  "pandas",
-  "websockets",
-  "onvif-zeep",
   "opencv-python",
+  "pandas",
   "scipy",
-  "sympy",
+
+  # cython_bbox / lap のソースビルドに必要
   "cython",
   "lap",
-  "faster-coco-eval>=1.6.7",
-  "tensorboard",
-  "calflops",
-  "transformers",
   "cython_bbox",
   "ultralytics>=8.4.42",
-  "mean-average-precision>=2024.1.5.0",
-  "paho-mqtt"]
-  
+  "paho-mqtt"
+]
 
 [tool.uv]
 package = false
+environments = [
+  "sys_platform == 'linux' and platform_machine == 'aarch64'"
+]
+# torchvision==0.16.1 は torch==2.1.1 を要求するが、Jetson 用 torch は 2.1.0a0 のため
+# torch を Jetson wheel に固定して torchvision の torch 制約を上書きする
+override-dependencies = [
+  "torch @ https://developer.download.nvidia.com/compute/redist/jp/v512/pytorch/torch-2.1.0a0+41361538.nv23.06-cp38-cp38-linux_aarch64.whl",
+]

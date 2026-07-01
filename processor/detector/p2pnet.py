@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from pathlib import Path
 
 import cv2
@@ -23,6 +25,7 @@ class P2PNetDetector:
         dtype,
         threshold,
         img_size,
+        input_size,
     ):
         assert Path(cfg_path).exists(), (
             f"Config file does not exist: {cfg_path} Current working directory: {Path.cwd()}"
@@ -55,14 +58,13 @@ class P2PNetDetector:
         self._std = torch.tensor(
             _IMAGENET_STD, device=self.device, dtype=torch.float32
         ).view(1, 3, 1, 1)
-        if img_size is not None:
-            self.image_size = (int(img_size[0]), int(img_size[1]))
-            self.resize_size = (
-                int(img_size[0] // 128 * 128),
-                int(img_size[1] // 128 * 128),
-            )
-        else:
-            self.image_size = None
+
+        self.img_size = img_size
+        self.input_size = input_size
+        self.resize_size = (
+            int(input_size[0] // 128 * 128),
+            int(input_size[1] // 128 * 128),
+        )
 
     def build_detector(self):
         cfg = OmegaConf.load(self.cfg_path)
@@ -72,7 +74,7 @@ class P2PNetDetector:
             self.weight_path, weights_only=True, map_location=self.device
         )
         model.load_state_dict(state_dict)
-        model.compile()
+        # model.compile()
         model.to(self.device)
         model.eval()
         return model
@@ -101,12 +103,6 @@ class P2PNetDetector:
         + Normalize) which was the dominant cost at 8K. Everything runs on the GPU
         after a single uint8 host->device copy.
         """
-        if self.image_size is None:
-            self.image_size = img.shape[:2]
-            self.resize_size = (
-                int(self.image_size[0] // 128 * 128),
-                int(self.image_size[1] // 128 * 128),
-            )
 
         t = self._upload(img)
         # BGR -> RGB while still uint8 (4x less memory traffic than after float()).
@@ -141,8 +137,8 @@ class P2PNetDetector:
         points = points[keep].float()
         scores = scores[keep].float()
         # invert the resize on the GPU before the (small) copy to host.
-        ratio_h = self.image_size[0] / self.resize_size[0]
-        ratio_w = self.image_size[1] / self.resize_size[1]
+        ratio_h = self.img_size[0] / self.resize_size[0]
+        ratio_w = self.img_size[1] / self.resize_size[1]
         scale = torch.tensor(
             [ratio_w, ratio_h], device=points.device, dtype=points.dtype
         )

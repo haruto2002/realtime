@@ -9,7 +9,7 @@ time_counter:
 reader:
   _target_: pipeline.components.edge.reader.FFmpegVideoReader
   # source: rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_profile1
-  source: /Users/haruto/Desktop/yokohama_202508/video/worldporter.MOV
+  source: worldporter.MOV
   size: [7680, 4320]
   output_fps: 10
   transport: udp
@@ -36,44 +36,45 @@ publisher:
 worker:
   _target_: pipeline.components.edge.processor.MotProcessor
   detectors:
-    - _target_: processor.components.Detector
-      detector: 
-        _target_: processor.detector.p2pnet.P2PNetDetector
-        cfg_path: processor/modules/detector/p2pnet/conf/p2p.yaml
-        weight_path: weights/p2pnet/cutout.pth
-        device: cpu
-        dtype: float16
-        threshold: 0.1
-        img_size: [1920, 1080]
-      devide_size: null
     # - _target_: processor.components.Detector
     #   detector: 
-    #     _target_: processor.detector.yolo26.YOLODetector
-    #     model_size: s
-    #     weight_dir: weights/yolo26
-    #     img_long_side: 640
-    #     device: cpu
-    #     conf_threshold: 0.01
-    #     classes: [1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
+    #     _target_: processor.detector.p2pnet.P2PNetDetector
+    #     cfg_path: processor/modules/detector/p2pnet/conf/p2p.yaml
+    #     weight_path: weights/p2pnet/cutout.pth
+    #     device: cuda:0
+    #     dtype: float16
+    #     threshold: 0.1
+    #     img_size: [4320, 7680]
+    #     input_size: [1080, 1920]
     #   devide_size: null
+    - _target_: processor.components.Detector
+      detector: 
+        _target_: processor.detector.yolo26.YOLODetector
+        model_size: s
+        weight_dir: weights/yolo26
+        img_long_side: 640
+        device: cuda:0
+        conf_threshold: 0.01
+        classes: [1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
+      devide_size: null
   trackers:
-    - _target_: processor.components.Tracker
-      tracker: 
-        _target_: processor.tracker.point_bytetrack.PointByteTrackTracker
-        track_thresh: 0.6
-        track_buffer: 30
-        match_thresh: 10.0
-        distance_metric: euclidean
-        frame_rate: 30
-        point_size: 20
     # - _target_: processor.components.Tracker
-    #   tracker:
-    #     _target_: processor.tracker.bytetrack.ByteTrackTracker
-    #     track_thresh: 0.5
+    #   tracker: 
+    #     _target_: processor.tracker.point_bytetrack.PointByteTrackTracker
+    #     track_thresh: 0.6
     #     track_buffer: 30
-    #     match_thresh: 0.8
-    #     mot20: False
+    #     match_thresh: 10.0
+    #     distance_metric: euclidean
     #     frame_rate: 30
-    #     line_thickness: 10
+    #     point_size: 20
+    - _target_: processor.components.Tracker
+      tracker:
+        _target_: processor.tracker.bytetrack.ByteTrackTracker
+        track_thresh: 0.5
+        track_buffer: 30
+        match_thresh: 0.8
+        mot20: False
+        frame_rate: 30
+        line_thickness: 10
 
 max_wall_seconds: null

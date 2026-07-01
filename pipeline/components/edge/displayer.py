@@ -103,7 +103,8 @@ class Displayer:
 
                 frame_set_ts = time.perf_counter()
 
-                cv2.imshow(self.window_name, frame)
+                display_frame = cv2.resize(frame, (1280, 720))
+                cv2.imshow(self.window_name, display_frame)
                 key = cv2.waitKey(1) & 0xFF
 
                 displayed_ts = time.perf_counter()

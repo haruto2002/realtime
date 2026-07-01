@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import threading
 import time
 
@@ -57,12 +59,13 @@ class MotProcessor:
                 )
             else:
                 frame_set_fps = None
-            self._pre_frame_set_ts = frame_set_ts
 
             if self.displayer.stopped:
                 break
             if frame is None:
                 continue
+
+            self._pre_frame_set_ts = frame_set_ts
 
             frame, detected_ts, tracked_ts, drawn_ts, dets, tracks = self.process_frame(
                 frame, self.detectors, self.trackers

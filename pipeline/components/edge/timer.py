@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from statistics import fmean
-from typing import Any, Literal
+from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -9,32 +11,32 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 class WorkerTimeStamps(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    start: float | None = None
-    frame_set: float | None = None
-    detected: float | None = None
-    tracked: float | None = None
-    drawn: float | None = None
-    submitted: float | None = None
-    end: float | None = None
+    start: Optional[float] = None
+    frame_set: Optional[float] = None
+    detected: Optional[float] = None
+    tracked: Optional[float] = None
+    drawn: Optional[float] = None
+    submitted: Optional[float] = None
+    end: Optional[float] = None
 
 
 class FrameReaderTimeStamps(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    start: float | None = None
-    arrived: float | None = None
-    loaded: float | None = None
-    end: float | None = None
+    start: Optional[float] = None
+    arrived: Optional[float] = None
+    loaded: Optional[float] = None
+    end: Optional[float] = None
 
 
 class DisplayerTimeStamps(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    arrived: float | None = None
-    start: float | None = None
-    frame_set: float | None = None
-    displayed: float | None = None
-    end: float | None = None
+    arrived: Optional[float] = None
+    start: Optional[float] = None
+    frame_set: Optional[float] = None
+    displayed: Optional[float] = None
+    end: Optional[float] = None
 
 
 class TimeStamps(BaseModel):
@@ -44,14 +46,14 @@ class TimeStamps(BaseModel):
     frame_reader: FrameReaderTimeStamps = Field(default_factory=FrameReaderTimeStamps)
     displayer: DisplayerTimeStamps = Field(default_factory=DisplayerTimeStamps)
 
-    frame_read_fps: float | None = None
-    frame_set_fps: float | None = None
-    submit_fps: float | None = None
-    display_fps: float | None = None
+    frame_read_fps: Optional[float] = None
+    frame_set_fps: Optional[float] = None
+    submit_fps: Optional[float] = None
+    display_fps: Optional[float] = None
 
 
 _FPSKey = Literal["frame_read_fps", "frame_set_fps", "submit_fps", "display_fps"]
-_LogAdapter = TypeAdapter(dict[int, TimeStamps])
+_LogAdapter = TypeAdapter(Dict[int, TimeStamps])
 
 
 class TimeCounter:

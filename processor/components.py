@@ -1,10 +1,11 @@
+from __future__ import annotations
+
 from pathlib import Path
 
 import numpy as np
 from hydra.utils import instantiate
 from omegaconf import OmegaConf
 
-from processor.detector.deimv2 import DEIMv2Detector
 from processor.detector.p2pnet import P2PNetDetector
 from processor.detector.yolo26 import YOLODetector
 from processor.tracker.bytetrack import ByteTrackTracker
@@ -14,7 +15,7 @@ from processor.tracker.point_bytetrack import PointByteTrackTracker
 class Detector:
     def __init__(
         self,
-        detector: P2PNetDetector | YOLODetector | DEIMv2Detector | Path,
+        detector: P2PNetDetector | YOLODetector | Path,
         devide_size: tuple[int, int] | None = None,
     ):
         if isinstance(detector, Path):

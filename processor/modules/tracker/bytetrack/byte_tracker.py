@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 
 import processor.modules.tracker.bytetrack.matching as matching

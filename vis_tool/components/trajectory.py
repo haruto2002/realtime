@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Dict
 
 import cv2
 import numpy as np
@@ -7,7 +10,7 @@ import yaml
 
 from vis_tool.components.utils import MapConfig
 
-TrackData = dict[str, dict[int, np.ndarray]]
+TrackData = Dict[str, Dict[int, np.ndarray]]
 
 
 @dataclass

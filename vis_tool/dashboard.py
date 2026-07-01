@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from pathlib import Path
+from typing import Dict
 
 import numpy as np
 
@@ -9,7 +12,7 @@ from vis_tool.components.risk_vis import HeatmapDisplayer
 from vis_tool.components.trajectory import MapConfig, MapDisplayer, load_draw_style
 from vis_tool.components.utils import TrackPreparer, load_map_config
 
-TrackData = dict[str, dict[int, np.ndarray]]
+TrackData = Dict[str, Dict[int, np.ndarray]]
 
 
 class Dashboard:

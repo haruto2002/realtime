@@ -3,6 +3,7 @@
 /*.jpg
 *.png
 /*.mp4
+*.MOV
 *.tar.gz
 __pycache__/
 uv.lock
@@ -11,3 +12,4 @@ uv.lock
 samples/
 received_synced_data/
 tmp*
+results
