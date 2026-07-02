@@ -142,8 +142,16 @@ class AnchorPoints(nn.Module):
         self.row = row
         self.line = line
         self.device = device
+        # cache anchor tensors keyed by input (H, W); the grid is fixed per shape
+        # so we avoid the numpy regeneration + host->device copy every forward.
+        self._cache = {}
 
     def forward(self, image):
+        key = tuple(image.shape[2:])
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached.to(image.device)
+
         image_shape = image.shape[2:]
         image_shape = np.array(image_shape)
         image_shapes = [(image_shape + 2**x - 1) // (2**x) for x in self.pyramid_levels]
@@ -160,13 +168,9 @@ class AnchorPoints(nn.Module):
             )
 
         all_anchor_points = np.expand_dims(all_anchor_points, axis=0)
-        # send reference points to device
-        if torch.cuda.is_available():
-            return torch.from_numpy(all_anchor_points.astype(np.float32)).to(
-                self.device
-            )
-        else:
-            return torch.from_numpy(all_anchor_points.astype(np.float32))
+        anchors = torch.from_numpy(all_anchor_points.astype(np.float32)).to(image.device)
+        self._cache[key] = anchors
+        return anchors
 
 
 class Decoder(nn.Module):
@@ -211,6 +215,21 @@ class Decoder(nn.Module):
         P3_x = self.P3_2(P3_x)
 
         return [P3_x, P4_x, P5_x]
+
+    def forward_inference(self, inputs):
+        """FPN path used at inference: only P4 (heads use features_fpn[1]).
+
+        Skips P5_2 and the entire P3 branch which are never consumed by the
+        regression / classification heads.
+        """
+        _C3, C4, C5 = inputs
+
+        p5 = self.P5_1(C5)
+        p5_up = self.P5_upsampled(p5)
+
+        p4 = self.P4_1(C4)
+        p4 = p5_up + p4
+        return self.P4_2(p4)
 
 
 # the defenition of the P2PNet model
@@ -259,3 +278,22 @@ class P2PNet(nn.Module):
         out = {"pred_logits": output_class, "pred_points": output_coord}
 
         return out
+
+    def forward_inference(self, samples, anchors=None):
+        """Inference-only forward: slim FPN + optional pre-baked anchors."""
+        features = self.backbone(samples)
+        p4 = self.fpn.forward_inference([features[1], features[2], features[3]])
+
+        regression = self.regression(p4) * 100
+        classification = self.classification(p4)
+
+        if anchors is None:
+            anchors = self.anchor_points(samples)
+        batch_size = samples.shape[0]
+        if anchors.shape[0] == 1 and batch_size > 1:
+            anchors = anchors.expand(batch_size, -1, -1)
+        elif anchors.shape[0] != batch_size:
+            anchors = anchors.repeat(batch_size, 1, 1)
+
+        output_coord = regression + anchors
+        return {"pred_logits": classification, "pred_points": output_coord}

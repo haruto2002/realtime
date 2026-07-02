@@ -34,7 +34,13 @@ dependencies = [
   "lap",
   "cython_bbox",
   "ultralytics>=8.4.42",
-  "paho-mqtt"
+  "paho-mqtt",
+
+  "onnx",
+  "onnxruntime",
+  # tensorrt は pip で入れない。JetPack 付属の TensorRT 8.5.2 (/usr/lib/python3.8/
+  # dist-packages/tensorrt) をシステムサイトパッケージ経由で使う。
+  # PyPI の tensorrt は CUDA13 向け 11.x を落とそうとして aarch64 では失敗する。
 ]
 
 [tool.uv]

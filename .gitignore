@@ -13,3 +13,6 @@ samples/
 received_synced_data/
 tmp*
 results
+
+*.engine
+*.onnx

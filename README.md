@@ -1,5 +1,9 @@
 # 混雑状況把握システム（マルチカメラ、リアルタイム）
 
+## 環境構築
+
+uv venv --system-site-packages
+
 ## 実行方法 
 ### Terminal1(brocker):
 ```
@@ -90,4 +94,37 @@ realtime/
 ├── samples/                動作確認用のサンプル映像・画像・ラベル
 ├── received_synced_data/   集約側で受信・時刻同期済みのデータ（JSON、オフライン再生用）
 └── tmp/                    ダッシュボードの出力画像など一時生成物
+```
+
+## TRT化
+
+4K input
+
+```
+uv run python trt_scripts/export_p2pnet_onnx.py --img-size 2160 3840 --fuse-preprocess --out weights/p2pnet/cutout_4k_fused.onnx --device cpu
+
+uv run python trt_scripts/build_p2pnet_engine.py \
+    --onnx weights/p2pnet/cutout_4k_fused.onnx \
+    --engine weights/p2pnet/cutout_4k_fused.engine \
+    --fp16 \
+    --workspace-gb 16
+
+uv run python trt_scripts/bench_p2pnet_trt.py --engine weights/p2pnet/cutout_4k_fused.engine --input_img_size 2160 3840
+
+uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 2160 3840
+```
+
+FHD input
+```
+uv run python trt_scripts/export_p2pnet_onnx.py --img-size 1080 1920 --fuse-preprocess --out weights/p2pnet/cutout_fhd_fused.onnx --device cpu
+
+uv run python trt_scripts/build_p2pnet_engine.py \
+    --onnx weights/p2pnet/cutout_fhd_fused.onnx \
+    --engine weights/p2pnet/cutout_fhd_fused.engine \
+    --fp16 \
+    --workspace-gb 16
+
+uv run python trt_scripts/bench_p2pnet_trt.py --engine weights/p2pnet/cutout_fhd_fused.engine --input_img_size 1080 1920
+
+uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 1080 1920
 ```
