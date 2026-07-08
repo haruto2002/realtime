@@ -15,3 +15,5 @@ samples/
 job_logs/
 weights/
 tokyo_detect/
+miru2026/edge_results/
+miru2026/synced_data/

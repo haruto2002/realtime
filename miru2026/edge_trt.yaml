@@ -1,0 +1,43 @@
+_target_: miru2026.run_edge.EdgeProcessor
+
+detectors:
+  - _target_: processor.components.Detector
+    detector:
+      _target_: processor.detector.p2pnet_trt.P2PNetTRTDetector
+      engine_path: weights/p2pnet/cutout_8k_fused.engine
+      device: cuda:0
+      threshold: 0.1
+      img_size: [4320, 7680]
+    devide_size: null
+  - _target_: processor.components.Detector
+    detector: 
+      _target_: processor.detector.yolo26.YOLODetector
+      model_size: x
+      weight_dir: weights/yolo26
+      img_long_side: 1920
+      device: cuda:0
+      conf_threshold: 0.01
+      classes: [1, 2, 3, 5, 6, 7] # bicycle, car, motorcycle, bus, train, truck
+      half: true # FP16 on GPU (.pt path); no effect on CPU
+      # engine file: yolo26{size}[_{engine_res}][_int8].engine
+      engine_res: "FHD" # FHD=1088x1920 engine for 1920-long-side frames
+      engine_int8: false
+      use_trt: true # load the .engine above instead of the .pt
+    devide_size: null
+trackers:
+  - _target_: processor.components.Tracker
+    tracker: 
+      _target_: processor.tracker.point_bytetrack.PointByteTrackTracker
+      track_thresh: 0.6
+      track_buffer: 30
+      match_thresh: 10.0
+      distance_metric: euclidean
+      frame_rate: 30
+  - _target_: processor.components.Tracker
+    tracker:
+      _target_: processor.tracker.bytetrack.ByteTrackTracker
+      track_thresh: 0.5
+      track_buffer: 30
+      match_thresh: 0.8
+      mot20: False
+      frame_rate: 30

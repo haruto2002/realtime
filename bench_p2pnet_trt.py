@@ -57,7 +57,9 @@ def main():
 
     def stat(name, xs):
         xs = np.array(xs)
-        print(f"  {name:12s} mean={xs.mean():7.2f} ms  min={xs.min():7.2f}  max={xs.max():7.2f}")
+        print(
+            f"  {name:12s} mean={xs.mean():7.2f} ms  min={xs.min():7.2f}  max={xs.max():7.2f}"
+        )
 
     total = np.array(t_pre) + np.array(t_inf) + np.array(t_post)
     print(f"[bench-trt] img={tuple(args.img_size)} resize={detector.resize_size}")

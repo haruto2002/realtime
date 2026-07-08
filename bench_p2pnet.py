@@ -20,9 +20,14 @@ def cuda_sync(device):
         torch.cuda.synchronize()
 
 
+# uv run python bench_p2pnet.py --img-size 2160 3840 --iters 100 --warmup 100
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cfg", default="processor/modules/detector/p2pnet/conf/p2p.yaml")
+    parser.add_argument(
+        "--cfg", default="processor/modules/detector/p2pnet/conf/p2p.yaml"
+    )
     parser.add_argument("--weight", default="weights/p2pnet/cutout.pth")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", default="float16")
@@ -40,7 +45,9 @@ def main():
         img_size=args.img_size,
     )
 
-    frame = np.random.randint(0, 255, (args.img_size[0], args.img_size[1], 3), dtype=np.uint8)
+    frame = np.random.randint(
+        0, 255, (args.img_size[0], args.img_size[1], 3), dtype=np.uint8
+    )
 
     # Monkey-patch-free staged timing: replicate infer() internals.
     t_pre, t_inf, t_post = [], [], []
@@ -72,10 +79,14 @@ def main():
 
     def stat(name, xs):
         xs = np.array(xs)
-        print(f"  {name:12s} mean={xs.mean():7.2f} ms  min={xs.min():7.2f}  max={xs.max():7.2f}")
+        print(
+            f"  {name:12s} mean={xs.mean():7.2f} ms  min={xs.min():7.2f}  max={xs.max():7.2f}"
+        )
 
     total = np.array(t_pre) + np.array(t_inf) + np.array(t_post)
-    print(f"[bench] img={tuple(args.img_size)} resize={detector.resize_size} dtype={args.dtype}")
+    print(
+        f"[bench] img={tuple(args.img_size)} resize={detector.resize_size} dtype={args.dtype}"
+    )
     print(f"[bench] anchor points N (last) dets={n_dets}")
     stat("preprocess", t_pre)
     stat("inference", t_inf)
