@@ -6,6 +6,24 @@ uv venv --system-site-packages
 
 ## 実行方法 
 ### Terminal1(brocker):
+インストール
+
+```
+sudo apt update
+sudo apt install -y mosquitto mosquitto-clients
+
+sudo tee /etc/mosquitto/conf.d/default.conf > /dev/null << 'EOF'
+listener 1883
+allow_anonymous true
+EOF
+
+sudo systemctl enable mosquitto
+sudo systemctl restart mosquitto
+
+sudo ss -ltnp | grep 1883
+# 0.0.0.0:1883 が出ればOK
+```
+
 ```
 mosquitto -v
 ```
@@ -13,7 +31,7 @@ or
 ```
 mosquitto -v -c mosquitto.conf
 ```
-edge.yamlとaggregation.yamlで broker_host: 192.168.0.100 に指定　＋　mosquitto.confも合わせる
+edge.yamlとaggregation.yamlで broker_host: 192.168.10.100 に指定　＋　mosquitto.confも合わせる
 
 ### Terminal2(subscriber): 
 ```

@@ -111,10 +111,26 @@ def _resize_size(raw_hw: tuple[int, int]) -> tuple[int, int]:
     return (raw_hw[0] // 128 * 128, raw_hw[1] // 128 * 128)
 
 
+def _bgr_to_nv12(bgr: np.ndarray) -> np.ndarray:
+    """BGR uint8 (H,W,3) -> packed NV12 uint8 (H*W*3//2,)."""
+    import cv2
+
+    yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420)
+    h, w = bgr.shape[:2]
+    y = yuv[:h, :].reshape(-1)
+    u = yuv[h : h + h // 4].reshape(h // 2, w // 2)
+    v = yuv[h + h // 4 :].reshape(h // 2, w // 2)
+    uv = np.empty((h // 2, w // 2, 2), dtype=np.uint8)
+    uv[..., 0] = u
+    uv[..., 1] = v
+    return np.concatenate([y, uv.reshape(-1)])
+
+
 class _FrameCalibratorImpl:
     """Feeds calibration frames matching the network's input layout.
 
     - uint8 (1,H,W,3) input (fused-preprocess graph): raw BGR frames
+    - uint8 (1, H*W*3//2) input (fused-nv12 graph): packed NV12 frames
     - float32 (1,3,h,w) input (legacy graph): resize + ImageNet-normalized RGB
     """
 
@@ -132,8 +148,18 @@ class _FrameCalibratorImpl:
         self.cache_path = cache_path
         self.input_shape = tuple(input_shape)
         self.input_is_uint8 = input_is_uint8
+        self.input_is_nv12 = False
 
-        if input_is_uint8:
+        if input_is_uint8 and len(self.input_shape) == 2:
+            # (1, H*W*3//2) packed NV12
+            self.input_is_nv12 = True
+            nv12_len = int(self.input_shape[1])
+            # solve H*W*3//2 = nv12_len with typical 16:9; prefer exact factors
+            # store as None and infer from first frame path via common sizes
+            self._nv12_hw = _infer_hw_from_nv12_len(nv12_len)
+            raw_hw = self._nv12_hw
+            buf_dtype = torch.uint8
+        elif input_is_uint8:
             # (1, H, W, 3) raw frame input
             raw_hw = (self.input_shape[1], self.input_shape[2])
             buf_dtype = torch.uint8
@@ -159,7 +185,10 @@ class _FrameCalibratorImpl:
         if frame is None:
             print(f"[calib] done: {self._count} frames")
             return None
-        if self.input_is_uint8:
+        if self.input_is_nv12:
+            nv12 = _bgr_to_nv12(frame)
+            t = torch.from_numpy(nv12).unsqueeze(0)  # (1, H*W*3//2)
+        elif self.input_is_uint8:
             t = torch.from_numpy(frame).unsqueeze(0)  # (1,H,W,3) uint8 BGR
         else:
             t = torch.from_numpy(frame).permute(2, 0, 1).unsqueeze(0).float()
@@ -181,6 +210,28 @@ class _FrameCalibratorImpl:
     def write_calibration_cache(self, cache):
         self.cache_path.write_bytes(cache)
         print(f"[calib] wrote cache: {self.cache_path}")
+
+
+def _infer_hw_from_nv12_len(nv12_len: int) -> tuple[int, int]:
+    """Recover (H, W) from packed NV12 length (= H*W*3//2)."""
+    pixels = nv12_len * 2 // 3
+    # try common resolutions first
+    for h, w in (
+        (1080, 1920),
+        (2160, 3840),
+        (4320, 7680),
+        (720, 1280),
+        (1440, 2560),
+    ):
+        if h * w == pixels:
+            return (h, w)
+    # generic search: prefer even dims, 16:9-ish
+    for h in range(2, int(pixels**0.5) + 1, 2):
+        if pixels % h == 0:
+            w = pixels // h
+            if w % 2 == 0:
+                return (h, w)
+    raise ValueError(f"Cannot infer H,W from NV12 length {nv12_len}")
 
 
 class EntropyFrameCalibrator(_FrameCalibratorImpl, trt.IInt8EntropyCalibrator2):

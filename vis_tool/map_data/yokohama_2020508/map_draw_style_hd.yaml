@@ -1,0 +1,18 @@
+# Higher-res draw style for Jetson worldporter map debug video.
+# worldporter crop size ≈ 1600 * 0.09 * scale = 144 * scale
+# scale=15 → 2160x2160
+scale: 5.0
+
+point_style:
+  head_radius: 10
+  trail_radius: 4
+
+box_style:
+  rect_width: 10
+  rect_height: 20
+  line_thickness: 2
+
+map_border_style:
+  draw: false
+  color: [0, 0, 0]
+  thickness: 4

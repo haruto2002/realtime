@@ -14,13 +14,17 @@ class MapConfig:
     original_map_size: list[float] | None = None
     all_map_left_top_coor: list[float] = field(default_factory=lambda: [0.0, 0.0])
     scale: float = 1.0
+    # FHD 等の部分観測座標をフル解像度カメラ座標へ戻すオフセット (crop 左上)
+    camera_crop_offset: list[float] = field(default_factory=lambda: [0.0, 0.0])
     homography_matrix: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self):
         self.homography_matrix = np.loadtxt(self.path2homography_matrix)
 
     def to_map_coords(self, points: np.ndarray) -> np.ndarray:
-        bev_points = project_points(points, self.homography_matrix)
+        offset = np.asarray(self.camera_crop_offset, dtype=np.float64)
+        full_points = np.asarray(points, dtype=np.float64) + offset
+        bev_points = project_points(full_points, self.homography_matrix)
         return bev_points * self.scale + np.array(self.all_map_left_top_coor)
 
 

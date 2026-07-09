@@ -164,20 +164,14 @@ class KalmanFilter(object):
             Returns the mean vector and covariance matrix of the predicted
             state. Unobserved velocities are initialized to 0 mean.
         """
-        std_pos = [
-            self._std_weight_position * np.ones_like(mean[:, 0]),
-            self._std_weight_position * np.ones_like(mean[:, 0]),
-        ]
-        std_vel = [
-            self._std_weight_velocity * np.ones_like(mean[:, 0]),
-            self._std_weight_velocity * np.ones_like(mean[:, 0]),
-        ]
-        sqr = np.square(np.r_[std_pos, std_vel]).T
-
-        motion_cov = []
-        for i in range(len(mean)):
-            motion_cov.append(np.diag(sqr[i]))
-        motion_cov = np.asarray(motion_cov)
+        n = mean.shape[0]
+        motion_cov = np.zeros((n, 4, 4), dtype=mean.dtype)
+        sp = self._std_weight_position**2
+        sv = self._std_weight_velocity**2
+        motion_cov[:, 0, 0] = sp
+        motion_cov[:, 1, 1] = sp
+        motion_cov[:, 2, 2] = sv
+        motion_cov[:, 3, 3] = sv
 
         mean = np.dot(mean, self._motion_mat.T)
         left = np.dot(self._motion_mat, covariance).transpose((1, 0, 2))
@@ -186,39 +180,57 @@ class KalmanFilter(object):
         return mean, covariance
 
     def update(self, mean, covariance, measurement):
-        """Run Kalman filter correction step.
+        """Run Kalman filter correction step (single track)."""
+        new_mean, new_cov = self.multi_update(
+            mean[None], covariance[None], np.asarray(measurement, dtype=mean.dtype)[None]
+        )
+        return new_mean[0], new_cov[0]
+
+    def multi_update(self, mean, covariance, measurement):
+        """Batched Kalman correction for N tracks.
 
         Parameters
         ----------
-        mean : ndarray
-            The predicted state's mean vector (4 dimensional).
-        covariance : ndarray
-            The state's covariance matrix (4x4 dimensional).
-        measurement : ndarray
-            The 2 dimensional measurement vector (x, y), where (x, y)
-            is the center position of the bounding box.
+        mean : ndarray, shape (N, 4)
+        covariance : ndarray, shape (N, 4, 4)
+        measurement : ndarray, shape (N, 2)
 
         Returns
         -------
         (ndarray, ndarray)
-            Returns the measurement-corrected state distribution.
-
+            new_mean (N, 4), new_covariance (N, 4, 4)
         """
-        projected_mean, projected_cov = self.project(mean, covariance)
+        # Project to measurement space: Hx, HPH^T + R  (H picks x,y)
+        # projected_mean: (N, 2)
+        projected_mean = mean[:, :2]
+        # projected_cov = P[:2,:2] + R
+        r = self._std_weight_position**2
+        s = covariance[:, :2, :2].copy()
+        s[:, 0, 0] += r
+        s[:, 1, 1] += r
 
-        chol_factor, lower = scipy.linalg.cho_factor(
-            projected_cov, lower=True, check_finite=False
-        )
-        kalman_gain = scipy.linalg.cho_solve(
-            (chol_factor, lower),
-            np.dot(covariance, self._update_mat.T).T,
-            check_finite=False,
-        ).T
-        innovation = measurement - projected_mean
+        # 2x2 inverse of S (analytical; avoids N scipy.cho_* calls)
+        a = s[:, 0, 0]
+        b = s[:, 0, 1]
+        c = s[:, 1, 0]
+        d = s[:, 1, 1]
+        det = a * d - b * c
+        inv_s = np.empty_like(s)
+        inv_s[:, 0, 0] = d / det
+        inv_s[:, 0, 1] = -b / det
+        inv_s[:, 1, 0] = -c / det
+        inv_s[:, 1, 1] = a / det
 
-        new_mean = mean + np.dot(innovation, kalman_gain.T)
-        new_covariance = covariance - np.linalg.multi_dot(
-            (kalman_gain, projected_cov, kalman_gain.T)
+        # PHT = P @ H.T = P[:, :, :2]  (N, 4, 2)
+        pht = covariance[:, :, :2]
+        # K = PHT @ inv(S)  (N, 4, 2)
+        kalman_gain = np.matmul(pht, inv_s)
+
+        innovation = measurement - projected_mean  # (N, 2)
+        new_mean = mean + np.matmul(kalman_gain, innovation[..., None])[..., 0]
+        # P = P - K @ S @ K^T
+        new_covariance = covariance - np.matmul(
+            np.matmul(kalman_gain, s), kalman_gain.transpose(0, 2, 1)
         )
         return new_mean, new_covariance
 

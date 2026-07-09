@@ -22,9 +22,11 @@ class Dashboard:
         map_config_dir: str,
         map_img_file: str,
         map_draw_style_file: str,
+        enable_focus_areas: bool = True,
     ):
         self.map_config_dir = map_config_dir
         self.places = places
+        self.enable_focus_areas = enable_focus_areas
         self.map_config_dict = {
             place: load_map_config(Path(map_config_dir) / f"{place}.yaml")
             for place in places
@@ -160,6 +162,14 @@ class Dashboard:
         # グラフ描画
         self.graph_generator.update(timestamp, data, crs_map_dict)
         graph_img_dict = self.graph_generator.generate_graph_imgs()
+
+        if not self.enable_focus_areas:
+            return (
+                trajectory_img,
+                heatmap_img_dict,
+                [],
+                graph_img_dict,
+            )
 
         # 注目領域計算用の危険度マップの更新
         for place, crs_map in crs_map_dict.items():

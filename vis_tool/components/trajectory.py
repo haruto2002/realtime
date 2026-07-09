@@ -196,16 +196,86 @@ class MapDisplayer:
 
         self.map_config_dict = map_config_dict
         self.main_draw_style = main_draw_style
-
-        self.all_map_img = cv2.resize(
-            all_map_img,
-            (
-                int(all_map_img.shape[1] * self.main_draw_style.scale),
-                int(all_map_img.shape[0] * self.main_draw_style.scale),
-            ),
-        )
-
+        # Native-resolution map (before draw_style.scale). Used for HD place renders.
+        self.all_map_native = all_map_img
+        # Full-map scaled canvas is built lazily (HD scale would be huge).
+        self._all_map_scaled: np.ndarray | None = None
         self.places = set(map_config_dict.keys())
+
+    @property
+    def all_map_img(self) -> np.ndarray:
+        if self._all_map_scaled is None:
+            s = self.main_draw_style.scale
+            self._all_map_scaled = cv2.resize(
+                self.all_map_native,
+                (
+                    int(self.all_map_native.shape[1] * s),
+                    int(self.all_map_native.shape[0] * s),
+                ),
+                interpolation=cv2.INTER_LINEAR,
+            )
+        return self._all_map_scaled
+
+    def place_bounds_native(self, place: str) -> tuple[int, int, int, int]:
+        """Return (x0, y0, x1, y1) of place region on the native all_map."""
+        map_config = self.map_config_dict[place]
+        if map_config.original_map_size is None:
+            raise ValueError(f"original_map_size is required for place={place}")
+        x0 = int(map_config.all_map_left_top_coor[0])
+        y0 = int(map_config.all_map_left_top_coor[1])
+        x1 = int(
+            x0 + map_config.original_map_size[0] * map_config.scale
+        )
+        y1 = int(
+            y0 + map_config.original_map_size[1] * map_config.scale
+        )
+        return x0, y0, x1, y1
+
+    def render_place(
+        self,
+        place: str,
+        track_data_dict: dict[str, TrackData],
+        scale: float | None = None,
+    ) -> np.ndarray:
+        """Render one place at high resolution without upscaling the full map.
+
+        Crops the place from the native map, upscales that crop, then draws
+        tracks in place-local coordinates. Avoids allocating a huge full-map
+        canvas when draw_style.scale is large.
+        """
+        if place not in self.places:
+            raise KeyError(f"Unknown place={place!r}; known={sorted(self.places)}")
+        if place not in track_data_dict:
+            # Still return the empty map crop so the video keeps advancing.
+            track_data_dict = {place: {"point": {}, "bbox": {}}}
+
+        scale = float(self.main_draw_style.scale if scale is None else scale)
+        x0, y0, x1, y1 = self.place_bounds_native(place)
+        crop = self.all_map_native[y0:y1, x0:x1]
+        if crop.size == 0:
+            raise RuntimeError(
+                f"Empty native crop for place={place}: bounds=({x0},{y0})-({x1},{y1})"
+            )
+        out_w = max(1, int(round((x1 - x0) * scale)))
+        out_h = max(1, int(round((y1 - y0) * scale)))
+        canvas = cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_LANCZOS4)
+        # Mild sharpening: native place crop is ~144px, so upscale alone looks soft.
+        blur = cv2.GaussianBlur(canvas, (0, 0), sigmaX=1.2)
+        canvas = cv2.addWeighted(canvas, 1.45, blur, -0.45, 0)
+
+        origin = np.array([x0, y0], dtype=np.float64)
+        local_data: TrackData = {"point": {}, "bbox": {}}
+        for kind in ("point", "bbox"):
+            for tid, pts in track_data_dict[place].get(kind, {}).items():
+                local_data[kind][tid] = np.asarray(pts, dtype=np.float64) - origin
+
+        local_style = DrawStyle(
+            scale=scale,
+            point_style=self.main_draw_style.point_style,
+            box_style=self.main_draw_style.box_style,
+            map_border_style=MapBorderStyle(draw=False),
+        )
+        return draw_tracks(canvas, local_data, draw_style=local_style)
 
     def draw(self, track_data_dict: dict[str, TrackData]) -> np.ndarray:
         assert set(track_data_dict.keys()).issubset(self.places), (
