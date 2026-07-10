@@ -21,6 +21,7 @@ from pipeline_jetson.components.edge.gst_io import (
     GstBgrDisplay,
     GstNv12Capture,
     PrefetchNv12Capture,
+    PullTimeout,
 )
 from pipeline_jetson.components.edge.publisher import Publisher
 
@@ -157,11 +158,17 @@ class EdgeApp:
         try:
             while not self._stop.is_set():
                 t0 = time.perf_counter()
-                item = self.capture.pull()
+                try:
+                    item = self.capture.pull()
+                except PullTimeout:
+                    # Live RTSP: keep waiting; file sources rarely hit this.
+                    if getattr(self.capture, "is_rtsp", False):
+                        print("[edge] waiting for RTSP frame...")
+                        continue
+                    print("[edge] pull timeout (file); stopping")
+                    break
                 t1 = time.perf_counter()
                 if item is None:
-                    if getattr(self.capture, "is_rtsp", False):
-                        continue
                     print("[edge] EOS")
                     break
 

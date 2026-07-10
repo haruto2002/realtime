@@ -41,7 +41,7 @@ uv run python run.py --cfg pipeline/config/edge.yaml
 
 ### Terminal3(publisher)
 ```
-uv run python run.py --cfg pipeline/config/aggregation.yaml
+uv run python run.py --cfg pipeline_jetson/config/edge.yaml
 ```
 
 ## 概要
@@ -145,4 +145,15 @@ uv run python trt_scripts/build_p2pnet_engine.py \
 uv run python trt_scripts/bench_p2pnet_trt.py --engine weights/p2pnet/cutout_fhd_fused.engine --input_img_size 1080 1920
 
 uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 1080 1920
+```
+
+## GStreamerでもカメラ接続確認
+
+
+```
+gst-launch-1.0 -v \
+  rtspsrc location='rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_profile1' \
+  protocols=tcp latency=0 ! \
+  rtph265depay ! h265parse ! nvv4l2decoder ! \
+  nvvidconv ! xvimagesink sync=false
 ```

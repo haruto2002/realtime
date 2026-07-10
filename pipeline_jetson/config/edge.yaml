@@ -9,7 +9,7 @@ source: rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_pr
 size: [1920, 1080]          # (W, H) — must match NV12-fused engine
 transport: tcp              # RTSP: tcp is more reliable on this camera (udp SETUP was 503)
 max_buffers: 4              # appsink depth; full => block decoder, no skip under load
-capture_fps: 15             # downsample camera (e.g. 30fps -> 15fps) via videorate; null = native
+capture_fps: 15             # keep ~15fps by PTS skip (30fps cam); null = every frame
 
 report_every: 30
 max_wall_seconds: null

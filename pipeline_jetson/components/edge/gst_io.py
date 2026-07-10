@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import queue
 import threading
-from fractions import Fraction
+import time
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -31,12 +31,8 @@ def _ensure_gst():
         Gst.init(None)
 
 
-def _fps_fraction(fps: float) -> str:
-    """Return a GStreamer framerate fraction string, e.g. 15 -> '15/1'."""
-    frac = Fraction(float(fps)).limit_denominator(1001)
-    if frac.numerator <= 0:
-        raise ValueError(f"capture_fps must be positive, got {fps}")
-    return f"{frac.numerator}/{frac.denominator}"
+class PullTimeout(Exception):
+    """appsink had no sample within the timeout (not EOS)."""
 
 
 class GstNv12Capture:
@@ -62,8 +58,9 @@ class GstNv12Capture:
             transport: RTSP transport ("tcp"/"udp"); required for rtsp
             max_buffers: appsink queue depth. When full, decoder blocks
                 until pull() — frames are never discarded under load.
-            capture_fps: if set, downsample to this rate via videorate
-                (intentional skip; e.g. 15 from a 30fps camera).
+            capture_fps: if set, keep frames by PTS so output ≈ this rate
+                (e.g. 15 from a 30fps camera). Done in pull(), not videorate —
+                videorate stalls this RTSP+NV12 path on Jetson.
         """
         _ensure_gst()
         self.source = source
@@ -74,21 +71,28 @@ class GstNv12Capture:
         self.capture_fps = (
             float(capture_fps) if capture_fps is not None and capture_fps > 0 else None
         )
+        self._min_frame_dt = (
+            1.0 / self.capture_fps if self.capture_fps is not None else None
+        )
         self.nv12_nbytes = self.w * self.h * 3 // 2
 
         self._pipe = None
         self._sink: Optional[GstApp.AppSink] = None
         self._host = np.empty(self.nv12_nbytes, dtype=np.uint8)
         self._seq = 0
+        self._eos = False
+        self._last_kept_pts: Optional[float] = None
+        self._fps_note = "capture_fps=native"
 
     def _build_desc(self) -> str:
         # parsebin auto-picks h264parse / h265parse (and matching depay for RTSP).
         if self.is_rtsp:
             if self.transport is None:
                 raise ValueError("transport is required for RTSP source")
+            # latency>0 helps first frames arrive on some cameras (i-PRO etc.)
             src = (
                 f"rtspsrc location={self.source} protocols={self.transport} "
-                f"latency=0 ! parsebin"
+                f"latency=200 ! parsebin"
             )
         else:
             if not Path(self.source).exists():
@@ -97,21 +101,14 @@ class GstNv12Capture:
 
         caps = f"video/x-raw,format=NV12,width={self.w},height={self.h}"
         if self.capture_fps is not None:
-            rate = _fps_fraction(self.capture_fps)
-            # videorate drops/duplicates to hit the requested framerate.
-            mid = (
-                f"nvvidconv ! {caps} ! videorate ! "
-                f"{caps},framerate={rate}"
-            )
-            fps_note = f"capture_fps={self.capture_fps:g}"
+            fps_note = f"capture_fps={self.capture_fps:g} (pts-skip)"
         else:
-            mid = f"nvvidconv ! {caps}"
             fps_note = "capture_fps=native"
         # drop=false + finite max-buffers => backpressure under load
         # sync=false => pull paced by the consumer, not the pipeline clock
         self._fps_note = fps_note
         return (
-            f"{src} ! nvv4l2decoder ! {mid} ! "
+            f"{src} ! nvv4l2decoder ! nvvidconv ! {caps} ! "
             f"appsink name=sink emit-signals=false "
             f"max-buffers={self.max_buffers} drop=false sync=false"
         )
@@ -126,6 +123,8 @@ class GstNv12Capture:
         self._pipe = pipe
         self._sink = sink
         self._seq = 0
+        self._eos = False
+        self._last_kept_pts = None
         print(
             f"[GST-capture] started  {self.w}x{self.h} NV12  "
             f"max-buffers={self.max_buffers} drop=false  {self._fps_note}"
@@ -138,30 +137,42 @@ class GstNv12Capture:
         if pipe is not None:
             pipe.set_state(Gst.State.NULL)
 
-    def pull(self, timeout_s: float = 5.0) -> Optional[Tuple[np.ndarray, int, float]]:
-        """Pull next NV12 frame in order.
+    def _poll_bus(self) -> Optional[str]:
+        """Return 'eos' / 'error' if present on the bus, else None."""
+        if self._pipe is None:
+            return None
+        bus = self._pipe.get_bus()
+        msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
+        if msg is None:
+            return None
+        if msg.type == Gst.MessageType.EOS:
+            self._eos = True
+            return "eos"
+        err, debug = msg.parse_error()
+        print(f"[GST-capture] ERROR: {err.message} ({debug})")
+        self._eos = True
+        return "error"
 
-        Returns (nv12_copy, seq, pts_seconds) or None on EOS / timeout.
-        """
-        if self._sink is None:
+    def _pull_one(self, timeout_s: float) -> Optional[Tuple[np.ndarray, float]]:
+        """Pull one decoded sample. None=EOS/error; raises PullTimeout."""
+        if self._sink is None or self._eos:
             return None
         sample = self._sink.try_pull_sample(int(timeout_s * Gst.SECOND))
         if sample is None:
-            # distinguish EOS vs timeout via bus if needed
-            if self._pipe is not None:
-                bus = self._pipe.get_bus()
-                msg = bus.pop_filtered(Gst.MessageType.EOS | Gst.MessageType.ERROR)
-                if msg is not None and msg.type == Gst.MessageType.EOS:
-                    return None
-            return None
+            status = self._poll_bus()
+            if status in ("eos", "error"):
+                return None
+            raise PullTimeout(f"no frame within {timeout_s:.1f}s")
 
         buf = sample.get_buffer()
         ok, mapinfo = buf.map(Gst.MapFlags.READ)
         if not ok:
-            return None
+            raise PullTimeout("buffer map failed")
         try:
             if mapinfo.size < self.nv12_nbytes:
-                return None
+                raise PullTimeout(
+                    f"short buffer {mapinfo.size} < {self.nv12_nbytes}"
+                )
             self._host[:] = np.frombuffer(
                 mapinfo.data, dtype=np.uint8, count=self.nv12_nbytes
             )
@@ -170,8 +181,32 @@ class GstNv12Capture:
 
         pts = buf.pts
         pts_s = float(pts) / Gst.SECOND if pts != Gst.CLOCK_TIME_NONE else 0.0
-        self._seq += 1
-        return self._host.copy(), self._seq, pts_s
+        return self._host.copy(), pts_s
+
+    def pull(self, timeout_s: float = 5.0) -> Optional[Tuple[np.ndarray, int, float]]:
+        """Pull next kept NV12 frame (after optional capture_fps skip).
+
+        Returns (nv12_copy, seq, pts_seconds).
+        Returns None on EOS / fatal error.
+        Raises PullTimeout if no kept frame arrived within timeout_s.
+        """
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                raise PullTimeout(f"no kept frame within {timeout_s:.1f}s")
+            item = self._pull_one(timeout_s=remain)
+            if item is None:
+                return None
+            nv12, pts_s = item
+            if self._min_frame_dt is not None and self._last_kept_pts is not None:
+                # Keep if enough PTS advanced (≈ 1/capture_fps). Slight slack
+                # avoids dropping both of a jittery pair.
+                if (pts_s - self._last_kept_pts) < self._min_frame_dt * 0.85:
+                    continue
+            self._last_kept_pts = pts_s
+            self._seq += 1
+            return nv12, self._seq, pts_s
 
 
 class PrefetchNv12Capture:
@@ -234,10 +269,21 @@ class PrefetchNv12Capture:
             pass
 
     def _worker(self) -> None:
+        idle_logs = 0
         while not self._stop.is_set():
-            item = self._cap.pull()
+            try:
+                item = self._cap.pull(timeout_s=2.0)
+            except PullTimeout:
+                idle_logs += 1
+                if idle_logs == 1 or idle_logs % 5 == 0:
+                    print(
+                        f"[GST-prefetch] waiting for first/next frame "
+                        f"({idle_logs * 2}s)..."
+                    )
+                continue
             if self._stop.is_set():
                 break
+            idle_logs = 0
             # Always enqueue (including None = EOS) so consumer can exit.
             while not self._stop.is_set():
                 try:
@@ -246,14 +292,15 @@ class PrefetchNv12Capture:
                 except queue.Full:
                     continue
             if item is None:
+                print("[GST-prefetch] EOS/error; worker exit")
                 break
 
     def pull(self, timeout_s: float = 5.0) -> Optional[Tuple[np.ndarray, int, float]]:
-        """Get next prefetched frame (or None on EOS / timeout)."""
+        """Get next prefetched frame (or None on EOS). Raises PullTimeout."""
         try:
             return self._q.get(timeout=timeout_s)
         except queue.Empty:
-            return None
+            raise PullTimeout(f"prefetch queue empty for {timeout_s:.1f}s")
 
 
 class GstBgrDisplay:
