@@ -31,7 +31,7 @@ or
 ```
 mosquitto -v -c mosquitto.conf
 ```
-edge.yamlとaggregation.yamlで broker_host: 192.168.10.100 に指定　＋　mosquitto.confも合わせる
+edge.yamlとaggregation.yamlで broker_host: 192.168.0.100 に指定　＋　mosquitto.confも合わせる
 
 ### Terminal2(subscriber): 
 ```
@@ -148,11 +148,11 @@ uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 1080 1920
 ```
 
 ## GStreamerでもカメラ接続確認
-
-
+カメラ設定を確認　-> <ユーザー名>:<パスワード>@<IPアドレス>:554
+例）soirt:Aist-Rwdc@192.168.0.11:554 の場合
 ```
 gst-launch-1.0 -v \
-  rtspsrc location='rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_profile1' \
+  rtspsrc location='rtsp://soirt:Aist-Rwdc@192.168.0.11:554/ONVIF/MediaInput?profile=def_profile1' \
   protocols=tcp latency=0 ! \
   rtph265depay ! h265parse ! nvv4l2decoder ! \
   nvvidconv ! xvimagesink sync=false

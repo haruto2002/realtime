@@ -4,7 +4,7 @@
 _target_: pipeline_jetson.edge_app.EdgeApp
 _recursive_: false
 
-source: rtsp://member:AIST-rwdc@192.168.0.10:554/ONVIF/MediaInput?profile=def_profile1
+source: rtsp://soirt:Aist-Rwdc@192.168.0.11:554/ONVIF/MediaInput?profile=def_profile1
 # source: results/worldporter_fhd.mp4
 size: [1920, 1080]          # (W, H) — must match NV12-fused engine
 transport: tcp              # RTSP: tcp is more reliable on this camera (udp SETUP was 503)
@@ -23,17 +23,18 @@ display: true
 # Alternatives: nv3dsink / ximagesink
 display_sink: nveglglessink
 display_point_size: 5
-
+display_threshold: 0.5
+display_color: [0, 0, 255]
 detector:
   _target_: processor.detector.p2pnet_trt_nv12.P2PNetTRTNV12Detector
   engine_path: weights/p2pnet/cutout_fhd_nv12.engine
   device: cuda:0
-  threshold: 0.3
+  threshold: 0.1
   img_size: [1080, 1920]    # (H, W)
 
 publisher:
   _target_: pipeline_jetson.components.edge.publisher.Publisher
-  broker_host: 192.168.10.100   # aggregation / mosquitto host
+  broker_host: 192.168.0.100   # aggregation / mosquitto host
   broker_port: 1883
   camera_id: worldporter
   pc_id: jetson01

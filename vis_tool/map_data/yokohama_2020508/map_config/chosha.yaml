@@ -1,8 +1,0 @@
-path2homography_matrix: vis_tool/map_data/yokohama_2020508/homography/chosha.txt
-original_map_size: 
-  - 1100
-  - 1100
-all_map_left_top_coor:
-  - 510
-  - 590
-scale: 0.1

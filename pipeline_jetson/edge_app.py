@@ -55,6 +55,7 @@ def dets_to_payload(dets: np.ndarray) -> dict:
 def draw_detections(
     bgr: np.ndarray,
     dets: np.ndarray,
+    threshold: float = 0.5,
     point_size: int = 5,
     color=(0, 0, 255),
 ) -> np.ndarray:
@@ -62,7 +63,9 @@ def draw_detections(
     if dets is None or len(dets) == 0:
         return bgr
     for row in dets:
-        x, y = int(row[0]), int(row[1])
+        x, y, score = int(row[0]), int(row[1]), row[2]
+        if score < threshold:
+            continue
         cv2.circle(bgr, (x, y), point_size, color, -1)
     return bgr
 
@@ -81,7 +84,9 @@ class EdgeApp:
         prefetch_queue_size: int = 2,
         display: bool = False,
         display_sink: str = "nveglglessink",
+        display_threshold: float = 0.5,
         display_point_size: int = 5,
+        display_color: tuple[int, int, int] = (0, 0, 255),
         report_every: int = 30,
         max_wall_seconds=None,
         max_frames=None,
@@ -98,7 +103,9 @@ class EdgeApp:
             prefetch_queue_size: prefetched frames held for the consumer
             display: if True, overlay dets and push to GStreamer sink (debug)
             display_sink: nveglglessink / nv3dsink / autovideosink / fakesink
+            display_threshold: threshold for detection overlay
             display_point_size: circle radius for detection overlay
+            display_color: color for detection overlay
             report_every: print FPS every N frames
             max_wall_seconds / max_frames: optional stop conditions
         """
@@ -122,6 +129,8 @@ class EdgeApp:
         )
         self.display_enabled = bool(display)
         self.display_point_size = int(display_point_size)
+        self.display_threshold = display_threshold
+        self.display_color = display_color
         self.display = GstBgrDisplay(
             size=(self.w, self.h),
             sink=display_sink,
@@ -177,14 +186,18 @@ class EdgeApp:
                 t2 = time.perf_counter()
 
                 if self.publisher is not None:
-                    self.publisher.publish_detections(
-                        seq, pts, dets_to_payload(dets)
-                    )
+                    self.publisher.publish_detections(seq, pts, dets_to_payload(dets))
                 t3 = time.perf_counter()
 
                 if self.display_enabled:
                     bgr = nv12_to_bgr(nv12, self.h, self.w)
-                    draw_detections(bgr, dets, point_size=self.display_point_size)
+                    draw_detections(
+                        bgr,
+                        dets,
+                        threshold=self.display_threshold,
+                        point_size=self.display_point_size,
+                        color=self.display_color,
+                    )
                     if not self.display.push(bgr):
                         print("[edge] display push failed; stopping")
                         break

@@ -1,8 +1,0 @@
-path2homography_matrix: vis_tool/map_data/yokohama_2020508/homography/worldporter.txt
-original_map_size: 
-  - 1500
-  - 1500
-all_map_left_top_coor:
-  - 725
-  - 425
-scale: 0.27
