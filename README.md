@@ -1,159 +1,192 @@
-# 混雑状況把握システム（マルチカメラ、リアルタイム）
+# 混雑状況把握システム — Jetson エッジ
+
+Jetson AGX Orin 上でカメラ映像をリアルタイム解析し、人物検出結果を MQTT で集約側へ配信するエッジ処理です。
+
+追跡・マップ描画・ダッシュボードは集約側で行い、エッジは検出に計算資源を集中します。
+
+## 処理の流れ
+
+```
+RTSP / 動画
+  → GStreamer (NV12, フレームドロップなし)
+  → TensorRT P2PNet（NV12 融合エンジン）
+  → MQTT publish（検出点のみ）
+```
+
+- 入力は GStreamer で NV12 にデコードし、appsink の backpressure でフレームを落とさない
+- 検出は NV12→RGB・正規化込みの TensorRT エンジン（`--fuse-nv12`）を使用
+- MQTT トピック `camera/<camera_id>` に検出点 `(x, y, score)` を JSON で配信
+- 任意で検出オーバーレイを `nveglglessink` 等に表示可能
+
+## 前提環境
+
+| 項目 | 内容 |
+|------|------|
+| 端末 | Jetson AGX Orin（aarch64） |
+| JetPack | 5.1.2 |
+| Python | 3.8 |
+| TensorRT | JetPack 付属 8.5.2（pip では入れない） |
+| MQTT | 集約 PC 上の mosquitto 等 |
 
 ## 環境構築
 
+```bash
 uv venv --system-site-packages
-
-## 実行方法 
-### Terminal1(brocker):
-インストール
-
-```
-sudo apt update
-sudo apt install -y mosquitto mosquitto-clients
-
-sudo tee /etc/mosquitto/conf.d/default.conf > /dev/null << 'EOF'
-listener 1883
-allow_anonymous true
-EOF
-
-sudo systemctl enable mosquitto
-sudo systemctl restart mosquitto
-
-sudo ss -ltnp | grep 1883
-# 0.0.0.0:1883 が出ればOK
+uv sync
 ```
 
-```
-mosquitto -v
-```
-or
-```
-mosquitto -v -c mosquitto.conf
-```
-edge.yamlとaggregation.yamlで broker_host: 192.168.0.100 に指定　＋　mosquitto.confも合わせる
+`--system-site-packages` が必須です。TensorRT は JetPack のシステムパッケージ（`/usr/lib/python3.8/dist-packages/tensorrt`）を利用します。PyPI の `tensorrt` を入れると aarch64 で失敗します。
 
-### Terminal2(subscriber): 
-```
-uv run python run.py --cfg pipeline/config/edge.yaml
-```
-※複数PCから叩く想定
+依存の torch は Jetson 向け wheel（JP 5.1.2 / PyTorch 2.1）を `pyproject.toml` で指定しています。
 
-### Terminal3(publisher)
-```
+## 実行方法
+
+集約 PC 側で MQTT ブローカが起動していることを確認してから実行します。
+
+```bash
+# 推奨
+./run.sh
+
+# または
 uv run python run.py --cfg pipeline_jetson/config/edge.yaml
 ```
 
-## 概要
+GUI 表示を使う場合は X11 の DISPLAY を設定します。
 
-複数カメラの映像をリアルタイムに解析し、群衆の混雑状況を1枚のマップ上に統合表示するシステム。
-処理は2段階に分かれており、MQTT（mosquitto ブローカ）を介して連携する。
+```bash
+export DISPLAY=:1
+```
 
-- **エッジ側（カメラごとのPC）**: 各カメラ映像を読み込み、人物検出 → 追跡（MOT）を行い、
-  検出した各物体の位置・IDを MQTT で配信する。
-- **集約側（集約PC）**: 全カメラの配信結果を購読・時刻同期し、共通マップ上に軌跡・混雑度
-  （リスクスコア）ヒートマップ・グラフ・注目領域を描画してダッシュボード表示する。
+### 主な設定（`pipeline_jetson/config/edge.yaml`）
 
-処理パイプラインは Hydra / OmegaConf による設定ファイル（YAML）で組み立てられ、
-`run.py` に設定ファイルを渡すだけで起動できる（設定内の `_target_` でクラスを差し替え可能）。
+| キー | 説明 |
+|------|------|
+| `source` | RTSP URL または動画パス |
+| `size` | `[W, H]`（エンジン入力と一致させる） |
+| `transport` | RTSP は `tcp` 推奨 |
+| `capture_fps` | カメラ 30fps から意図的に間引く場合（例: `15`） |
+| `prefetch` | 次フレームの NV12 ホストコピーと推論を重ねる |
+| `display` | 検出オーバーレイ表示の ON/OFF |
+| `detector.engine_path` | NV12 融合 TRT エンジン |
+| `publisher.broker_host` | 集約側 mosquitto のホスト |
 
-### データの流れ
+## MQTT ペイロード
 
-エッジ側はフレームIDとタイムスタンプ付きで物体リストを JSON 化して `camera/<camera_id>` トピックへ publish し、
-集約側は `camera/+` を購読してタイムスタンプ単位で全カメラ分が揃ったら可視化する。
+トピック: `camera/<camera_id>`
 
-### ディレクトリ構造と役割
+```json
+{
+  "camera_id": "worldporter",
+  "pc_id": "jetson01",
+  "timestamp": 1710000000.0,
+  "frame_id": 123,
+  "detections": {
+    "point": [{"x": 100.0, "y": 200.0, "score": 0.9}],
+    "bbox": []
+  }
+}
+```
+
+座標はエッジ側のセンサ解像度（例: FHD）です。追跡 ID は含めません。
+
+## ディレクトリ構成
 
 ```
 realtime/
-├── run.py                  エントリポイント。--cfg で渡した YAML を instantiate して app.run()
-├── pyproject.toml          依存パッケージ・プロジェクト定義（uv 管理）
-├── pipeline/               アプリ全体のオーケストレーション層
-│   ├── edge_app.py         エッジ側アプリ。reader/worker/displayer/publisher を起動・停止
-│   ├── aggregation_app.py  集約側アプリ。subscriber/displayer を起動・停止
-│   ├── config/
-│   │   ├── edge.yaml        エッジ側パイプライン構成（入力ソース・検出器・追跡器・配信先など）
-│   │   └── aggregation.yaml 集約側パイプライン構成（購読・同期・ダッシュボード設定）
-│   └── components/
-│       ├── edge/           エッジ側の各処理コンポーネント
-│       │   ├── reader.py     FFmpeg で RTSP/動画を読み込みフレームをキューに供給
-│       │   ├── processor.py  MotProcessor: 検出→追跡→描画→配信を回すワーカ
-│       │   ├── publisher.py  追跡結果を MQTT へ publish
-│       │   ├── displayer.py  処理結果フレームの表示・FPS 計測
-│       │   └── timer.py      各処理段のタイムスタンプ記録・集計（性能計測）
-│       └── aggregation/    集約側の各処理コンポーネント
-│           ├── subscriber.py 各カメラの結果を MQTT 購読しタイムスタンプでバッファリング
-│           └── displayer.py  全カメラ分が揃ったフレームを時刻同期して Dashboard へ渡し描画
-│
-├── processor/              検出・追跡アルゴリズムの実装層（pipeline から利用される）
-│   ├── components.py       Detector / Tracker ラッパ（分割推論・結果マージ・描画の共通I/F）
-│   ├── detector/           検出器の実装
-│   │   ├── p2pnet.py        P2PNet（点群ベースの群衆人数カウント/位置推定）
-│   │   ├── yolo26.py        YOLO（バウンディングボックス検出）
-│   │   └── deimv2.py        DEIMv2（DETR系検出器）
-│   ├── tracker/            追跡器の実装
-│   │   ├── point_bytetrack.py 点ベースの ByteTrack（P2PNet 出力向け）
-│   │   └── bytetrack.py       通常の ByteTrack（bbox 向け）
-│   ├── modules/           上記検出/追跡の外部実装本体（DEIMv2, p2pnet, bytetrack 等）
-│   └── config/            検出器・追跡器ごとの設定 YAML
-│
-├── vis_tool/               集約側の可視化（ダッシュボード）ツール
-│   ├── dashboard.py        Dashboard: 軌跡/リスクヒートマップ/グラフ/注目領域を統合生成
-│   ├── components/
-│   │   ├── trajectory.py    マップ座標変換・軌跡描画（MapDisplayer / MapConfig）
-│   │   ├── risk.py          混雑リスクスコア（CrowdRiskScore）の算出
-│   │   ├── risk_vis.py      リスクスコアのヒートマップ描画
-│   │   ├── focus.py         注目領域（混雑ホットスポット）の選定・描画
-│   │   ├── graph.py         時系列グラフ生成
-│   │   └── utils.py         トラックデータ整形・マップ設定読み込み
-│   └── map_data/           会場マップ画像・場所ごとの座標変換設定・描画スタイル
-│
-├── weights/                学習済みモデルの重み（p2pnet / yolo26 / deimv2）
-├── samples/                動作確認用のサンプル映像・画像・ラベル
-├── received_synced_data/   集約側で受信・時刻同期済みのデータ（JSON、オフライン再生用）
-└── tmp/                    ダッシュボードの出力画像など一時生成物
+├── run.py / run.sh              エントリポイント
+├── pyproject.toml               依存定義（uv）
+├── pipeline_jetson/             Jetson エッジアプリ
+│   ├── edge_app.py              キャプチャ → 検出 → 配信のループ
+│   ├── config/edge.yaml         パイプライン設定
+│   └── components/edge/
+│       ├── gst_io.py            GStreamer NV12 キャプチャ / 表示
+│       ├── publisher.py         MQTT 配信
+│       └── timer.py             処理時間計測
+├── processor/                   検出・追跡の実装
+│   ├── detector/
+│   │   ├── p2pnet_trt_nv12.py   ★ 本番: NV12 融合 TRT
+│   │   ├── p2pnet_trt.py        BGR 融合 TRT
+│   │   ├── p2pnet_nv12.py       NV12 の PyTorch 参照実装
+│   │   └── p2pnet.py            通常の P2PNet
+│   ├── tracker/                 ByteTrack 系（集約側向け）
+│   └── modules/                 外部実装本体・設定 YAML
+├── trt_scripts/                 ONNX エクスポート / TRT ビルド / ベンチ
+└── weights/p2pnet/              重み・ONNX・engine
 ```
 
-## TRT化
+## TensorRT エンジンのビルド
 
-4K input
+本番パスは **NV12 融合**（GStreamer appsink の packed NV12 をそのまま入力）です。
 
+### FHD（1920×1080）— 推奨
+
+```bash
+# 1. ONNX エクスポート（NV12→RGB・resize・正規化をグラフ内に融合）
+uv run python trt_scripts/export_p2pnet_onnx.py \
+  --img-size 1080 1920 \
+  --fuse-nv12 \
+  --out weights/p2pnet/cutout_fhd_nv12.onnx \
+  --device cpu
+
+# 2. TensorRT エンジンビルド（FP16）
+uv run python trt_scripts/build_p2pnet_engine.py \
+  --onnx weights/p2pnet/cutout_fhd_nv12.onnx \
+  --engine weights/p2pnet/cutout_fhd_nv12.engine \
+  --fp16 \
+  --workspace-gb 16
 ```
-uv run python trt_scripts/export_p2pnet_onnx.py --img-size 2160 3840 --fuse-preprocess --out weights/p2pnet/cutout_4k_fused.onnx --device cpu
+
+`edge.yaml` の `detector.engine_path` / `img_size` / `size` は、この解像度と一致させてください。
+
+### （参考）BGR 融合エンジン
+
+`--fuse-preprocess` で uint8 BGR HWC 入力のエンジンも作れます。エッジ本番の GStreamer NV12 経路では使いません。
+
+```bash
+uv run python trt_scripts/export_p2pnet_onnx.py \
+  --img-size 1080 1920 \
+  --fuse-preprocess \
+  --out weights/p2pnet/cutout_fhd_fused.onnx \
+  --device cpu
 
 uv run python trt_scripts/build_p2pnet_engine.py \
-    --onnx weights/p2pnet/cutout_4k_fused.onnx \
-    --engine weights/p2pnet/cutout_4k_fused.engine \
-    --fp16 \
-    --workspace-gb 16
-
-uv run python trt_scripts/bench_p2pnet_trt.py --engine weights/p2pnet/cutout_4k_fused.engine --input_img_size 2160 3840
-
-uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 2160 3840
+  --onnx weights/p2pnet/cutout_fhd_fused.onnx \
+  --engine weights/p2pnet/cutout_fhd_fused.engine \
+  --fp16 \
+  --workspace-gb 16
 ```
 
-FHD input
-```
-uv run python trt_scripts/export_p2pnet_onnx.py --img-size 1080 1920 --fuse-preprocess --out weights/p2pnet/cutout_fhd_fused.onnx --device cpu
+### ベンチマーク
 
-uv run python trt_scripts/build_p2pnet_engine.py \
-    --onnx weights/p2pnet/cutout_fhd_fused.onnx \
-    --engine weights/p2pnet/cutout_fhd_fused.engine \
-    --fp16 \
-    --workspace-gb 16
+```bash
+uv run python trt_scripts/bench_p2pnet_trt.py \
+  --engine weights/p2pnet/cutout_fhd_nv12.engine \
+  --input_img_size 1080 1920
 
-uv run python trt_scripts/bench_p2pnet_trt.py --engine weights/p2pnet/cutout_fhd_fused.engine --input_img_size 1080 1920
-
-uv run python trt_scripts/bench_p2pnet_ckpt.py --input_img_size 1080 1920
+uv run python trt_scripts/bench_p2pnet_ckpt.py \
+  --input_img_size 1080 1920
 ```
 
-## GStreamerでもカメラ接続確認
-カメラ設定を確認　-> <ユーザー名>:<パスワード>@<IPアドレス>:554
-例）soirt:Aist-Rwdc@192.168.0.11:554 の場合
-```
+## カメラ接続確認（GStreamer）
+
+RTSP 形式: `rtsp://<user>:<pass>@<ip>:554/...`
+
+Jetson で映像まで確認:
+
+```bash
 gst-launch-1.0 -v \
-  rtspsrc location='rtsp://soirt:Aist-Rwdc@192.168.0.11:554/ONVIF/MediaInput?profile=def_profile1' \
+  rtspsrc location='rtsp://USER:PASS@192.168.0.11:554/ONVIF/MediaInput?profile=def_profile1' \
   protocols=tcp latency=0 ! \
   rtph265depay ! h265parse ! nvv4l2decoder ! \
   nvvidconv ! xvimagesink sync=false
+```
+
+接続のみ確認（表示なし）:
+
+```bash
+gst-launch-1.0 -v \
+  rtspsrc location='rtsp://USER:PASS@192.168.0.11:554/ONVIF/MediaInput?profile=def_profile1' \
+  protocols=tcp latency=0 ! \
+  rtph265depay ! h265parse ! nvv4l2decoder ! \
+  fakesink sync=false
 ```
