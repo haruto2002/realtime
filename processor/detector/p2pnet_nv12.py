@@ -165,12 +165,25 @@ class P2PNetNV12Detector:
         keep = scores > self.threshold
         points = points[keep].float()
         scores = scores[keep].float()
+        if points.numel() == 0:
+            return np.empty((0, 3), dtype=np.float32)
         ratio_h = self.img_size[0] / self.resize_size[0]
         ratio_w = self.img_size[1] / self.resize_size[1]
         scale = torch.tensor(
             [ratio_w, ratio_h], device=points.device, dtype=points.dtype
         )
         points = points * scale
+        h, w = self.img_size
+        inbounds = (
+            (points[:, 0] >= 0)
+            & (points[:, 0] < w)
+            & (points[:, 1] >= 0)
+            & (points[:, 1] < h)
+        )
+        points = points[inbounds]
+        scores = scores[inbounds]
+        if points.numel() == 0:
+            return np.empty((0, 3), dtype=np.float32)
         result = torch.cat([points, scores.unsqueeze(-1)], dim=1)
         return result.cpu().numpy()
 

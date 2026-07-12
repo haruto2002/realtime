@@ -62,6 +62,7 @@ class P2PNetTRTDetector:
         self.threshold = threshold
 
         self.image_size = (int(trt_img_size[0]), int(trt_img_size[1]))
+        self.raw_img_size = (int(raw_img_size[0]), int(raw_img_size[1]))
         self.resize_size = (
             int(trt_img_size[0]) // 128 * 128,
             int(trt_img_size[1]) // 128 * 128,
@@ -193,6 +194,17 @@ class P2PNetTRTDetector:
             return np.empty((0, 3), dtype=np.float32)
 
         points = points * self._scale
+        h, w = self.raw_img_size
+        inbounds = (
+            (points[:, 0] >= 0)
+            & (points[:, 0] < w)
+            & (points[:, 1] >= 0)
+            & (points[:, 1] < h)
+        )
+        points = points[inbounds]
+        scores = scores[inbounds]
+        if points.numel() == 0:
+            return np.empty((0, 3), dtype=np.float32)
         result = torch.cat([points, scores.unsqueeze(-1)], dim=1)
         return result.cpu().numpy()
 

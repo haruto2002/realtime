@@ -154,6 +154,17 @@ class P2PNetTRTNV12Detector:
         if points.numel() == 0:
             return np.empty((0, 3), dtype=np.float32)
         points = points * self._scale
+        h, w = self.img_size
+        inbounds = (
+            (points[:, 0] >= 0)
+            & (points[:, 0] < w)
+            & (points[:, 1] >= 0)
+            & (points[:, 1] < h)
+        )
+        points = points[inbounds]
+        scores = scores[inbounds]
+        if points.numel() == 0:
+            return np.empty((0, 3), dtype=np.float32)
         result = torch.cat([points, scores.unsqueeze(-1)], dim=1)
         return result.cpu().numpy()
 
