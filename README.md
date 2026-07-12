@@ -15,7 +15,7 @@ RTSP / 動画
 
 - 入力は GStreamer で NV12 にデコードし、appsink の backpressure でフレームを落とさない
 - 検出は NV12→RGB・正規化込みの TensorRT エンジン（`--fuse-nv12`）を使用
-- MQTT トピック `camera/<camera_id>` に検出点 `(x, y, score)` を JSON で配信
+- MQTT トピック `camera/<camera_name>` に検出点 `(x, y, score)` を JSON で配信
 - 任意で検出オーバーレイを `nveglglessink` 等に表示可能
 
 ## 前提環境
@@ -72,12 +72,12 @@ export DISPLAY=:1
 
 ## MQTT ペイロード
 
-トピック: `camera/<camera_id>`
+トピック: `camera/<camera_name>`
 
 ```json
 {
-  "camera_id": "worldporter",
-  "pc_id": "jetson01",
+  "camera_name": "worldporter",
+  "pc_name": "jetson01",
   "timestamp": 1710000000.0,
   "frame_id": 123,
   "detections": {

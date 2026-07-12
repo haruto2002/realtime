@@ -6,8 +6,8 @@ import paho.mqtt.client as mqtt
 BROKER_HOST = "localhost"
 BROKER_PORT = 1883
 
-CAMERA_ID = "cam01"
-PC_ID = socket.gethostname()
+camera_name = "cam01"
+pc_name = socket.gethostname()
 
 
 class Publisher:
@@ -15,16 +15,16 @@ class Publisher:
         self,
         broker_host: str = BROKER_HOST,
         broker_port: int = BROKER_PORT,
-        camera_id: str = CAMERA_ID,
-        pc_id: str = PC_ID,
+        camera_name: str = camera_name,
+        pc_name: str = pc_name,
     ):
         self.broker_host = broker_host
         self.broker_port = broker_port
-        self.camera_id = camera_id
-        self.pc_id = pc_id
-        self.pub_topic = f"camera/{self.camera_id}"
+        self.camera_name = camera_name
+        self.pc_name = pc_name
+        self.pub_topic = f"camera/{self.camera_name}"
         self.pub_client = mqtt.Client(
-            client_id=f"{self.pc_id}_{self.camera_id}_publisher"
+            client_id=f"{self.pc_name}_{self.camera_name}_publisher"
         )
 
     def publish_detections(self, frame_id, timestamp, detections):
@@ -34,8 +34,8 @@ class Publisher:
         Coordinates are in the edge sensor frame (e.g. FHD crop).
         """
         payload = {
-            "camera_id": self.camera_id,
-            "pc_id": self.pc_id,
+            "camera_name": self.camera_name,
+            "pc_name": self.pc_name,
             "timestamp": timestamp,
             "frame_id": frame_id,
             "detections": detections,
@@ -50,8 +50,8 @@ class Publisher:
     def publish_result(self, frame_id, timestamp, objects):
         """Legacy: publish already-tracked objects (kept for compatibility)."""
         payload = {
-            "camera_id": self.camera_id,
-            "pc_id": self.pc_id,
+            "camera_name": self.camera_name,
+            "pc_name": self.pc_name,
             "timestamp": timestamp,
             "frame_id": frame_id,
             "objects": objects,
@@ -66,9 +66,9 @@ class Publisher:
     def start(self):
         self.pub_client.connect(self.broker_host, self.broker_port, keepalive=60)
         self.pub_client.loop_start()
-        print(f"[PUB] started camera_id={self.camera_id}")
+        print(f"[PUB] started camera_name={self.camera_name}")
 
     def stop(self):
         self.pub_client.loop_stop()
         self.pub_client.disconnect()
-        print(f"[PUB] stopped camera_id={self.camera_id}")
+        print(f"[PUB] stopped camera_name={self.camera_name}")
