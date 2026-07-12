@@ -37,4 +37,4 @@ publisher:
   broker_host: 192.168.0.100   # aggregation / mosquitto host
   broker_port: 1883
   camera_name: worldporter_partial_01
-  pc_name: jetson01
+  pc_name: jetson_01
