@@ -1,0 +1,52 @@
+places: [WorldPorters, Akarenga, Chosha, Kokusaibashi]
+map_img_file: miru2026/vis_tool/aggregation/map_data/yokohama_2020508/all_map.jpg
+map_config_dir: miru2026/vis_tool/aggregation/map_data/yokohama_2020508/map_config
+
+map_draw_style:
+  scale: 10.0
+  point_style:
+    head_radius: 10
+    trail_radius: 4
+  box_style:
+    rect_width: 50
+    rect_height: 25
+    line_thickness: 4
+  map_border_style:
+    draw: true
+    color: [0, 0, 0]
+    thickness: 10
+
+risk:
+  grid_size: 5
+  vec_span: 10
+  R: 10
+  mode: crs++
+
+heatmap:
+  max_score: 1.0e-5
+  min_score: 0.0
+  resize_method: nearest
+
+focus:
+  draw_style:
+    scale: 15.0
+    point_style:
+      head_radius: 5
+      trail_radius: 1
+    box_style:
+      rect_width: 30
+      rect_height: 60
+      line_thickness: 3
+  rect_h: 5
+  rect_w: 5
+  top_k: 3
+  margin_scale: 1.5
+  iou_thresh: 0.0
+  update_frequency: 3 # aggregation時のsync間隔が1sなので、3sで1回更新
+  suppress_across_places: false
+  colors:
+    - [0, 0, 255]
+    - [255, 0, 0]
+    - [0, 255, 0]
+  line_width_on_each_map: 10
+  line_width_on_all_maps: 15

@@ -1,0 +1,8 @@
+path2homography_matrix: miru2026/vis_tool/aggregation/map_data/yokohama_2020508/homography/kokusaibashi.txt
+original_map_size: 
+  - 1000
+  - 1000
+all_map_left_top_coor:
+  - 105
+  - 70
+scale: 0.08

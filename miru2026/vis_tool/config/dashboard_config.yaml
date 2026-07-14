@@ -1,0 +1,11 @@
+gap: 12
+gap_color: [255, 255, 255]  # BGR
+place_inner_gap: 8  # between edge and heatmap|graph
+edge_h: 1000  # camera row height in px; panel_w/map_w derived from edge aspect
+top_k: 3
+left:
+  - Kokusaibashi
+  - WorldPorters
+mid_bottom:
+  - Chosha
+  - Akarenga

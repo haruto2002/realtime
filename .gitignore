@@ -9,11 +9,9 @@
 __pycache__/
 *tmp*
 
-experiments/results/
 results/
 samples/
 job_logs/
 weights/
-tokyo_detect/
-miru2026/edge_results/
-miru2026/synced_data/
+miru2026/data/
+miru2026/edge_results

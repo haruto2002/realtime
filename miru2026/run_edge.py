@@ -33,40 +33,128 @@ class EdgeProcessor:
         if len(self.video_files) == 0:
             raise ValueError(f"No video files found in {video_dir}")
 
-    def run(self, max_videos: int = None, max_frames: int = None):
+    def run(
+        self,
+        max_videos: int = None,
+        max_frames: int = None,
+        resume: bool = True,
+        checkpoint_interval: int = 100,
+    ):
         if max_videos is not None:
             self.video_files = self.video_files[:max_videos]
         for path2video in tqdm(self.video_files):
             start_time = time.time()
-            self.process_video(path2video, max_frames)
+            self.process_video(
+                path2video,
+                max_frames=max_frames,
+                resume=resume,
+                checkpoint_interval=checkpoint_interval,
+            )
             end_time = time.time()
             print(f"Time taken: {end_time - start_time} seconds")
 
-    def process_video(self, path2video: str, max_frames: int = None):
+    def _save_results(self, results_save_path: str, results: dict):
+        """Write JSON atomically so a crash mid-write does not corrupt the file."""
+        tmp_path = f"{results_save_path}.tmp"
+        payload = {str(k): v for k, v in sorted(results.items())}
+        os.makedirs(os.path.dirname(results_save_path), exist_ok=True)
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f, indent=4)
+        os.replace(tmp_path, results_save_path)
+
+    def _load_existing_results(self, results_save_path: str) -> dict[int, dict]:
+        if not os.path.exists(results_save_path):
+            return {}
+        try:
+            with open(results_save_path) as f:
+                data = json.load(f)
+        except json.JSONDecodeError:
+            print(f"Warning: corrupt JSON ignored: {results_save_path}")
+            return {}
+        return {int(k): v for k, v in data.items()}
+
+    def _last_frame_from_log(self, video_name: str) -> int:
+        if not os.path.exists(self.log_save_path):
+            return 0
+        last = 0
+        with open(self.log_save_path) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == video_name:
+                    last = max(last, int(parts[1]))
+        return last
+
+    def _get_resume_frame(
+        self, video_name: str, results_save_path: str, total_frames: int
+    ) -> int | None:
+        """Return the last completed frame, or None if the video is fully done."""
+        from_json = max(self._load_existing_results(results_save_path), default=0)
+        from_log = self._last_frame_from_log(video_name)
+        last_done = max(from_json, from_log)
+        if last_done >= total_frames:
+            return None
+        return last_done
+
+    def process_video(
+        self,
+        path2video: str,
+        max_frames: int = None,
+        resume: bool = True,
+        checkpoint_interval: int = 100,
+    ):
         cap = cv2.VideoCapture(path2video)
-        frame_count = 0
+        if not cap.isOpened():
+            raise ValueError(f"Failed to open video: {path2video}")
+
         video_name = path2video.split("/")[-1].split(".")[0]
         results_save_path = f"{self.results_save_dir}/{video_name}.json"
-        results = {}
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        start_frame = 0
+        if resume:
+            last_done = self._get_resume_frame(
+                video_name, results_save_path, total_frames
+            )
+            if last_done is None:
+                print(f"Skipping {video_name} (already complete)")
+                cap.release()
+                return
+            start_frame = last_done
+            if start_frame > 0:
+                print(
+                    f"Resuming {video_name} from frame {start_frame + 1}"
+                    f" / {total_frames} ({start_frame} frames already done)"
+                )
+
+        results = self._load_existing_results(results_save_path) if resume else {}
+        frame_count = 0
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
                 break
 
             frame_count += 1
-            dets, det_time, tracks, track_time = self.process_frame(
+            _, det_time, tracks, track_time = self.process_frame(
                 frame, self.detectors, self.trackers
             )
+
+            if frame_count <= start_frame:
+                continue
+
             with open(self.log_save_path, "a") as f:
                 f.write(f"{video_name} {frame_count} {det_time} {track_time}\n")
 
             objects = self.convert_tracks_to_objects(tracks)
             results[frame_count] = objects
 
+            if checkpoint_interval > 0 and frame_count % checkpoint_interval == 0:
+                self._save_results(results_save_path, results)
+
             if max_frames is not None and frame_count >= max_frames:
                 break
-        with open(results_save_path, "w") as f:
-            json.dump(results, f, indent=4)
+
+        self._save_results(results_save_path, results)
+        cap.release()
 
     def convert_tracks_to_objects(self, tracks):
         objects = {
@@ -141,6 +229,17 @@ def main():
     )
     parser.add_argument("--max_videos", type=int, default=None)
     parser.add_argument("--max_frames", type=int, default=None)
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Start from scratch; ignore existing logs and JSON checkpoints",
+    )
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=100,
+        help="Save JSON every N frames (0 to disable periodic saves)",
+    )
     args = parser.parse_args()
 
     cfg = OmegaConf.load(args.cfg)
@@ -150,7 +249,12 @@ def main():
         results_save_dir=args.results_save_dir,
         log_save_path=args.log_save_path,
     )
-    processor.run(max_videos=args.max_videos, max_frames=args.max_frames)
+    processor.run(
+        max_videos=args.max_videos,
+        max_frames=args.max_frames,
+        resume=not args.no_resume,
+        checkpoint_interval=args.checkpoint_interval,
+    )
 
 
 if __name__ == "__main__":
