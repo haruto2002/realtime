@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#SBATCH -p gpu1.1
+#SBATCH -p gpu2
 #SBATCH -o /homes/hnakayama/realtime/job_logs/%x-%j.out
 #SBATCH -e /homes/hnakayama/realtime/job_logs/%x-%j.out
 

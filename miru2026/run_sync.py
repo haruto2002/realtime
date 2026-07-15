@@ -1,14 +1,35 @@
+#!/usr/bin/env python3
+"""Synchronize multi-camera edge results into per-timestamp JSON from a YAML config."""
+
+from __future__ import annotations
+
+import argparse
 import glob
 import json
 import os
+import shutil
 from collections import deque
 from datetime import datetime
-from typing import Iterator
+from pathlib import Path
+from typing import Any, Iterator
 
+import yaml
 from tqdm import tqdm
 
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
-VIDEO_ROOT = "/tsukuba-nas0/member/data/firework/yokohama/2025_0804_Yokohama/8K"
+
+REQUIRED_KEYS = (
+    "edge_result_root_dir",
+    "timestamp_dir",
+    "start_timestamp",
+    "end_timestamp",
+    "sync_freq_sec",
+    "buffer_num",
+    "output_dir",
+    "remove_existing_output",
+    "places",
+    "video_root",
+)
 
 
 def iter_edge_txt(txt_path: str) -> Iterator[tuple[str, dict[str, list]]]:
@@ -107,11 +128,12 @@ def get_synced_data(
     sync_freq_sec,
     buffer_num,
     place: str,
-    video_root: str = VIDEO_ROOT,
+    video_root: str,
 ):
     edge_result_files = sorted(list(glob.glob(os.path.join(edge_result_dir, "*.txt"))))
 
-    timestamp_data = json.loads(open(timestamp_file).read())
+    with open(timestamp_file, "r", encoding="utf-8") as f:
+        timestamp_data = json.load(f)
 
     start_video_index = get_start_video_index(timestamp_data, start_timestamp)
 
@@ -152,19 +174,31 @@ def get_synced_data(
     return synced_data
 
 
-def main():
-    edge_result_root_dir = "miru2026/data/edge"
-    timestamp_dir = "miru2026/timestamp_data"
-    # start_timestamp = "2025-08-04 16:10:00"
-    start_timestamp = "2025-08-04 17:00:00"
-    end_timestamp = "2025-08-04 17:01:00"
-    sync_freq_sec = 1
-    buffer_num = 30
-    output_dir = "miru2026/data/tmp_synced"
-    os.makedirs(output_dir, exist_ok=True)
+def run_sync(
+    edge_result_root_dir: str,
+    timestamp_dir: str,
+    start_timestamp: str,
+    end_timestamp: str,
+    sync_freq_sec: int,
+    buffer_num: int,
+    output_dir: str,
+    places: list[str],
+    video_root: str,
+    remove_existing_output: bool = False,
+) -> None:
+    out_path = Path(output_dir)
+    if out_path.exists():
+        if remove_existing_output:
+            shutil.rmtree(out_path)
+        else:
+            raise FileExistsError(
+                f"Output directory already exists: {output_dir} "
+                "(set remove_existing_output: true to overwrite)"
+            )
+    out_path.mkdir(parents=True, exist_ok=True)
 
     synced_data_dict = {}
-    for place in ["Akarenga", "Kokusaibashi", "Chosha", "WorldPorters"]:
+    for place in places:
         edge_result_dir = os.path.join(edge_result_root_dir, place)
         timestamp_file = os.path.join(timestamp_dir, f"{place}.json")
         assert os.path.exists(edge_result_dir), (
@@ -178,10 +212,10 @@ def main():
             sync_freq_sec,
             buffer_num,
             place=place,
+            video_root=video_root,
         )
         synced_data_dict[place] = place_synced_data
 
-    global_synced_data = {}
     sync_timestamp_list = set().union(
         *[set(synced_data_dict[place].keys()) for place in synced_data_dict.keys()]
     )
@@ -194,6 +228,51 @@ def main():
         }
         with open(os.path.join(output_dir, f"{int(timestamp)}.json"), "w") as f:
             json.dump(global_synced_data, f, indent=4)
+
+
+def load_config(config_path: str) -> dict[str, Any]:
+    path = Path(config_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Config not found: {path}")
+    with path.open("r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"Config must be a mapping: {path}")
+    missing = [k for k in REQUIRED_KEYS if k not in cfg]
+    if missing:
+        raise KeyError(f"Missing config keys in {path}: {missing}")
+    if not cfg["places"]:
+        raise ValueError(f"places must be a non-empty list in {path}")
+    return cfg
+
+
+def run(cfg: dict[str, Any]) -> None:
+    run_sync(
+        edge_result_root_dir=cfg["edge_result_root_dir"],
+        timestamp_dir=cfg["timestamp_dir"],
+        start_timestamp=cfg["start_timestamp"],
+        end_timestamp=cfg["end_timestamp"],
+        sync_freq_sec=int(cfg["sync_freq_sec"]),
+        buffer_num=int(cfg["buffer_num"]),
+        output_dir=cfg["output_dir"],
+        places=list(cfg["places"]),
+        video_root=cfg["video_root"],
+        remove_existing_output=bool(cfg["remove_existing_output"]),
+    )
+
+
+def get_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run synchronization pipeline from YAML"
+    )
+    parser.add_argument("--config", type=str, required=True, help="Path to sync YAML")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = get_args()
+    cfg = load_config(args.config)
+    run(cfg)
 
 
 if __name__ == "__main__":

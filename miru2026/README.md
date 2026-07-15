@@ -5,7 +5,7 @@
 リポジトリルート (`realtime/`) を cwd にして実行する。
 
 ```text
-edge (per camera)  →  sync (run_agg)  →  visualize (run_vis)
+edge (per camera)  →  sync (run_sync)  →  visualize (run_vis)
      edge_results/         data/tmp_synced/      data/tmp_vis/
 ```
 
@@ -18,15 +18,16 @@ edge (per camera)  →  sync (run_agg)  →  visualize (run_vis)
 | パス | 役割 |
 |------|------|
 | `run_edge.py` | 1 カメラの検出・追跡 |
-| `run_agg.py` | 複数カメラ結果の時刻同期 JSON 作成 |
+| `run_sync.py` | 複数カメラ結果の時刻同期 JSON 作成 |
 | `run_vis.py` | 可視化オーケストレータ（parts → dashboard → video） |
 | `config/edge/` | edge 用 Hydra/YAML |
+| `config/sync/` | `run_sync.py` 用パイプライン設定 |
 | `config/visualize/` | `run_vis.py` 用パイプライン設定 |
 | `vis_tool/` | 可視化実装と描画スタイル YAML |
 | `vis_tool/config/` | agg / edge_vis / dashboard の見た目設定 |
 | `scripts/edge/` | SLURM / bash 起動スクリプト |
+| `scripts/sync/` | 同期起動スクリプト |
 | `scripts/visualize/` | 可視化起動スクリプト |
-| `data/edge/` | sync 入力用の edge 結果（`run_agg` が参照） |
 | `data/tmp_synced/` | 同期済み JSON（`{unix_ts}.json`） |
 | `data/tmp_vis/` | 可視化出力（`frames/` + `video.mp4`） |
 | `edge_results/` | `run_edge` の生出力・ログ |
@@ -64,19 +65,40 @@ uv run python miru2026/run_edge.py \
 
 ---
 
-## 2. Aggregate（時刻同期）
+## 2. Sync（時刻同期）
 
-`run_agg.py` が `data/edge/{place}` と `timestamp_data/{place}.json` から、指定時間帯を 1 秒間隔で揃えた JSON を `data/tmp_synced/` に書く。
+設定ファイル駆動。既定は [`config/sync/tmp.yaml`](config/sync/tmp.yaml)。
 
 ```bash
-uv run python miru2026/run_agg.py
+sbatch miru2026/scripts/sync/run_sync.sh
+# または
+bash miru2026/scripts/sync/run_sync.sh
+# または
+uv run python miru2026/run_sync.py --config miru2026/config/sync/tmp.yaml
 ```
 
-時間帯・入出力は現状スクリプト先頭の定数で指定する（CLI なし）:
+各 place の edge 結果と `timestamp_dir/{place}.json` から、指定時間帯を揃えた JSON を `output_dir`（既定 `data/tmp_synced/`）に書く。
 
-- `start_timestamp` / `end_timestamp` / `sync_freq_sec`
-- `edge_result_root_dir`（既定 `miru2026/data/edge`）
-- `output_dir`（既定 `miru2026/data/tmp_synced`）
+| キー | 意味 |
+|------|------|
+| `edge_result_root_dir` | place ごとの edge 結果ルート |
+| `timestamp_dir` | place ごとの時刻 JSON |
+| `start_timestamp` / `end_timestamp` | 同期範囲（`YYYY-MM-DD HH:MM:SS`） |
+| `sync_freq_sec` | 同期間隔（秒） |
+| `buffer_num` | 軌跡バッファ長 |
+| `output_dir` | 出力先 |
+| `remove_existing_output` | `true` なら既存 `output_dir` を削除してから書き込み |
+| `num_workers` | 索引・フレームパースのプロセス数（`null` で `os.cpu_count()`） |
+| `compact_json` | `true` なら indent なし JSON（`run_sync_faster.py`） |
+| `places` | 対象カメラ名リスト |
+| `video_root` | 元動画ルート（`{video_root}/{place}/*.MOV`） |
+
+高速版（索引 + 必要窓のみパース + place 並列）:
+
+```bash
+uv run python miru2026/run_sync_faster.py --config miru2026/config/sync/tmp.yaml
+```
+
 
 各 JSON は place キーごとに `video_path` / `frame_num` / `frames` を持つ。ある時刻に欠ける place があってもファイルは書かれる（可視化側でプレースホルダー補完）。
 

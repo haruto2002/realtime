@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,6 +21,8 @@ from vis_tool.edge.edge_vis_generator import EdgePartsGenerator
 _PLACEHOLDER_BGR = (255, 255, 255)
 _DEFAULT_EDGE_HW = (1080, 1920)  # approx 8K * edge scale 0.25
 _DEFAULT_GRAPH_HW = (1080, 1920)
+_META_FILENAME = "_meta.json"
+_DEFAULT_BUFFER_NUM = 30
 
 
 def _placeholder(height: int, width: int) -> np.ndarray:
@@ -63,6 +66,61 @@ def _ensure_place_parts(
             cv2.imwrite(str(edge_path), _placeholder(edge_h, edge_w))
 
 
+def _load_sync_meta(data_dir: Path) -> dict:
+    meta_path = data_dir / _META_FILENAME
+    if not meta_path.is_file():
+        return {"buffer_num": _DEFAULT_BUFFER_NUM, "slim_json": False}
+    with meta_path.open("r", encoding="utf-8") as f:
+        meta = json.load(f)
+    if not isinstance(meta, dict):
+        return {"buffer_num": _DEFAULT_BUFFER_NUM, "slim_json": False}
+    meta.setdefault("buffer_num", _DEFAULT_BUFFER_NUM)
+    meta.setdefault("slim_json", False)
+    return meta
+
+
+def _expand_slim_frames(
+    data: dict,
+    buffers: dict[str, deque],
+    buffer_num: int,
+    slim_json: bool,
+) -> dict:
+    """Rebuild per-place frame buffers for slim synced JSON.
+
+    Legacy full-buffer JSON (frames length > 1, or slim_json=false) is left as-is,
+    while the rolling state is refreshed from the embedded window.
+    Missing places clear their rolling buffer so a later reappearance starts fresh.
+    """
+    seen_places: set[str] = set()
+    for place, place_data in data.items():
+        if not (isinstance(place_data, dict) and "frames" in place_data):
+            continue
+        seen_places.add(place)
+        frames = place_data["frames"]
+        if not isinstance(frames, list) or not frames:
+            continue
+
+        if place not in buffers:
+            buffers[place] = deque(maxlen=buffer_num)
+
+        # Full embedded buffer (legacy / slim_json=false): use as-is.
+        if (not slim_json) or len(frames) > 1:
+            buffers[place].clear()
+            buffers[place].extend(frames)
+            place_data["frames"] = list(buffers[place])
+            continue
+
+        # Slim: append the latest frame(s) into the rolling window.
+        for frame in frames:
+            buffers[place].append(frame)
+        place_data["frames"] = list(buffers[place])
+
+    for place in list(buffers.keys()):
+        if place not in seen_places:
+            del buffers[place]
+    return data
+
+
 def create_parts(
     synced_data_dir: str,
     agg_config_path: str,
@@ -77,7 +135,14 @@ def create_parts(
     frames_root.mkdir(parents=True, exist_ok=True)
 
     data_dir = Path(synced_data_dir)
-    json_files = sorted(list(data_dir.glob("*.json")))
+    meta = _load_sync_meta(data_dir)
+    buffer_num = int(meta.get("buffer_num", _DEFAULT_BUFFER_NUM))
+    slim_json = bool(meta.get("slim_json", False))
+    place_buffers: dict[str, deque] = {}
+
+    json_files = sorted(
+        p for p in data_dir.glob("*.json") if p.name != _META_FILENAME
+    )
     if not json_files:
         raise FileNotFoundError(f"No json files under {data_dir}")
     if num_samples is not None:
@@ -85,6 +150,7 @@ def create_parts(
     for json_file in tqdm(json_files, desc="Visualizing all data"):
         with json_file.open("r", encoding="utf-8") as f:
             data = json.load(f)
+        data = _expand_slim_frames(data, place_buffers, buffer_num, slim_json)
         file_name = json_file.stem
         timestamp = float(file_name)
         trajectory_img, heatmap_img_dict, focus_area_outputs, graph_img_dict = (
