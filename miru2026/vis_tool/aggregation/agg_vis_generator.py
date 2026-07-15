@@ -241,7 +241,29 @@ class AggPartsGenerator:
         graph_generator = GraphGenerator()
         return graph_generator
 
-    def generate_parts(self, data, timestamp: float):
+    def generate_parts_from_windows(
+        self, windows: dict, timestamp: float, profile: dict | None = None
+    ):
+        """windows: place -> PlaceFrameWindow (or object with .points/.bboxes)."""
+        import time
+
+        array_input = {
+            place: (w.points, w.bboxes) for place, w in windows.items()
+        }
+        self.current_frame_num += 1
+        t0 = time.perf_counter()
+        track_data_dict = self.track_preparer.set_track_data_from_arrays(array_input)
+        if profile is not None:
+            profile["agg_track"] = profile.get("agg_track", 0.0) + (
+                time.perf_counter() - t0
+            )
+        return self._generate_parts_from_tracks(
+            track_data_dict, timestamp, profile=profile
+        )
+
+    def generate_parts(self, data, timestamp: float, profile: dict | None = None):
+        import time
+
         self.current_frame_num += 1
         # 新 synced 形式 ({video_path, frame_num, frames}) と旧 list 形式の両方を受け付ける
         track_input = {
@@ -252,42 +274,61 @@ class AggPartsGenerator:
             )
             for place, place_data in data.items()
         }
-        # 軌跡データの用意
+        t0 = time.perf_counter()
         track_data_dict = self.track_preparer.set_track_data(track_input)
+        if profile is not None:
+            profile["agg_track"] = profile.get("agg_track", 0.0) + (
+                time.perf_counter() - t0
+            )
+        return self._generate_parts_from_tracks(
+            track_data_dict, timestamp, profile=profile
+        )
+
+    def _generate_parts_from_tracks(
+        self, track_data_dict, timestamp: float, profile: dict | None = None
+    ):
+        import time
+
         present_places = set(track_data_dict.keys())
 
-        # 軌跡描画
+        def _add(key: str, start: float) -> None:
+            if profile is not None:
+                profile[key] = profile.get(key, 0.0) + (time.perf_counter() - start)
+
+        t0 = time.perf_counter()
         trajectory_img, place_trajectory_img_dict = self._draw_trajectory(
             track_data_dict
         )
+        _add("agg_trajectory", t0)
 
-        # 危険度の計算
+        t0 = time.perf_counter()
         crs_map_dict = self._calc_risk_score(track_data_dict)
+        _add("agg_risk", t0)
 
-        # 危険度マップ描画
+        t0 = time.perf_counter()
         heatmap_img_dict = self._draw_risk_heatmap(
             crs_map_dict,
             place_trajectory_img_dict,
         )
+        _add("agg_heatmap", t0)
 
-        # グラフ描画（人数はポリゴンフィルタ後の track 数）
+        t0 = time.perf_counter()
         num_people_dict = {
             place: len(track_data["point"])
             for place, track_data in track_data_dict.items()
         }
         self.graph_generator.update(timestamp, num_people_dict, crs_map_dict)
         graph_img_dict = self.graph_generator.generate_graph_imgs()
+        _add("agg_graph", t0)
 
-        # 注目領域計算用の危険度マップの更新
+        t0 = time.perf_counter()
         for place, crs_map in crs_map_dict.items():
             if place not in self.accumulated_risk_score_map_dict:
                 self.accumulated_risk_score_map_dict[place] = crs_map
             else:
                 self.accumulated_risk_score_map_dict[place] += crs_map
 
-        # 注目領域の決定（設定頻度ごとに更新）
         if self.current_frame_num % self.focus_area_update_frequency == 1:
-            # 探索候補: 累積リスクのうち「現フレームにいる place」だけ
             candidate_maps = {
                 place: risk_map
                 for place, risk_map in self.accumulated_risk_score_map_dict.items()
@@ -296,7 +337,6 @@ class AggPartsGenerator:
             self.focus_areas = self.focus_area_selector.select_topk(candidate_maps)
             self.accumulated_risk_score_map_dict = {}
 
-        # 更新間隔中に消えた place の選択結果も落とす
         self.focus_areas = [
             fa for fa in self.focus_areas if fa.place in present_places
         ]
@@ -314,6 +354,7 @@ class AggPartsGenerator:
                 heatmap_img_dict,
             )
         )
+        _add("agg_focus", t0)
 
         return (
             trajectory_img_with_focus_areas,

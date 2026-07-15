@@ -13,5 +13,5 @@ results/
 samples/
 job_logs/
 weights/
-miru2026/data/
+miru2026/data*/
 miru2026/edge_results

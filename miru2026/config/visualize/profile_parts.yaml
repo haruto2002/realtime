@@ -1,0 +1,16 @@
+parts_generation: true
+dashboard_generation: false
+video_generation: false
+
+save_root_dir: miru2026/data/tmp_vis_profile
+synced_data_dir: miru2026/data/tmp_synced
+edge_result_root_dir: miru2026/data/edge
+agg_config_path: miru2026/vis_tool/config/agg_vis_config.yaml
+edge_config_path: miru2026/vis_tool/config/edge_vis_config.yaml
+dashboard_config_path: miru2026/vis_tool/config/dashboard_config.yaml
+num_samples: 12
+profile_parts: true
+
+video:
+  fps: 30
+  scale: 1.0

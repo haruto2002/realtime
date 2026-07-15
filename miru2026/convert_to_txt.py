@@ -1,90 +1,22 @@
 #!/usr/bin/env python3
-"""Convert edge-result JSON to a compact, fast-loading txt format."""
+"""Convert edge-result JSON to columnar per-video point.txt / bbox.txt + indexes."""
 
 from __future__ import annotations
 
 import glob
 import json
 import os
+import sys
 from multiprocessing import Pool
-from typing import Any, Iterator
+from pathlib import Path
+from typing import Iterator
 
-try:
-    from tqdm import tqdm
-except ImportError:  # pragma: no cover
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-    def tqdm(iterable, **kwargs):  # type: ignore[misc]
-        return iterable
+import argparse
 
-
-EDGE_TXT_VERSION = 1
-HEADER = f"# edge_txt {EDGE_TXT_VERSION}"
-
-
-def write_frame(out, frame_id: str, objects: dict[str, Any]) -> None:
-    points = objects.get("point", [])
-    bboxes = objects.get("bbox", [])
-    out.write(f"F {frame_id}\n")
-    out.write(f"P {len(points)}\n")
-    for p in points:
-        out.write(f"{p['id']} {p['x']} {p['y']}\n")
-    out.write(f"B {len(bboxes)}\n")
-    for b in bboxes:
-        out.write(f"{b['id']} {b['x1']} {b['y1']} {b['x2']} {b['y2']}\n")
-
-
-def iter_edge_txt(txt_path: str) -> Iterator[tuple[str, dict[str, list]]]:
-    """Yield (frame_id, objects) from edge_txt without loading the whole file."""
-    frame_id: str | None = None
-    objects: dict[str, list] | None = None
-    mode: str | None = None  # "point" | "bbox"
-
-    with open(txt_path, "r", encoding="utf-8") as f:
-        for raw in f:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-
-            parts = line.split()
-            tag = parts[0]
-
-            if tag == "F":
-                if frame_id is not None and objects is not None:
-                    yield frame_id, objects
-                frame_id = parts[1]
-                objects = {"point": [], "bbox": []}
-                mode = None
-            elif tag == "P":
-                mode = "point"
-            elif tag == "B":
-                mode = "bbox"
-            else:
-                if frame_id is None or objects is None or mode is None:
-                    raise ValueError(f"Unexpected data line before header: {line}")
-                if mode == "point":
-                    obj_id, x, y = parts
-                    objects["point"].append(
-                        {"id": int(obj_id), "x": float(x), "y": float(y)}
-                    )
-                else:
-                    obj_id, x1, y1, x2, y2 = parts
-                    objects["bbox"].append(
-                        {
-                            "id": int(obj_id),
-                            "x1": float(x1),
-                            "y1": float(y1),
-                            "x2": float(x2),
-                            "y2": float(y2),
-                        }
-                    )
-
-    if frame_id is not None and objects is not None:
-        yield frame_id, objects
-
-
-def load_edge_txt(txt_path: str) -> dict[str, dict[str, list]]:
-    """Load edge_txt and return the same structure as the original JSON."""
-    return {frame_id: objects for frame_id, objects in iter_edge_txt(txt_path)}
+from edge_columnar import ColumnarEdgeWriter, EdgeVideoStore
+from tqdm import tqdm
 
 
 def _skip_ws(s: str, i: int) -> int:
@@ -104,7 +36,6 @@ def iter_json_frames(
     started = False
 
     def refill(from_i: int = 0) -> bool:
-        """Append more data. Returns False if EOF and nothing left to parse."""
         nonlocal buf, eof
         buf = buf[from_i:]
         if eof:
@@ -165,20 +96,17 @@ def iter_json_frames(
             yield str(key), value
 
 
-def convert_json_to_txt(json_path: str, txt_path: str) -> int:
-    """Convert edge-result JSON to edge_txt. Returns number of frames written."""
-    os.makedirs(os.path.dirname(os.path.abspath(txt_path)) or ".", exist_ok=True)
+def convert_json_to_columnar(json_path: str, out_dir: str) -> int:
+    """Convert edge-result JSON to columnar edge dir. Returns number of frames."""
     n_frames = 0
-    with open(txt_path, "w", encoding="utf-8") as out:
-        out.write(HEADER + "\n")
+    with ColumnarEdgeWriter(out_dir) as writer:
         for frame_id, objects in iter_json_frames(json_path):
-            write_frame(out, frame_id, objects)
+            writer.write_frame(frame_id, objects)
             n_frames += 1
     return n_frames
 
 
 def _peek_json_frames(json_path: str, n: int) -> dict[str, dict]:
-    """Read the first n frames from JSON for verification."""
     frames: dict[str, dict] = {}
     for frame_id, objects in iter_json_frames(json_path):
         frames[frame_id] = objects
@@ -187,63 +115,78 @@ def _peek_json_frames(json_path: str, n: int) -> dict[str, dict]:
     return frames
 
 
-def verify_head(json_path: str, txt_path: str, n_frames: int = 3) -> None:
-    """Check that point/bbox counts match for the first n frames."""
+def verify_head(json_path: str, out_dir: str, n_frames: int = 3) -> None:
+    """Check filtered point/bbox counts for the first n frames."""
+    from edge_columnar import filter_points_outside_bboxes
+
     json_frames = _peek_json_frames(json_path, n_frames)
-    txt_all = load_edge_txt(txt_path)
-
+    store = EdgeVideoStore.open(out_dir)
     for frame_id, j_obj in json_frames.items():
-        if frame_id not in txt_all:
-            raise AssertionError(f"Frame {frame_id} missing in txt")
-        t_obj = txt_all[frame_id]
-        jp, jb = len(j_obj["point"]), len(j_obj["bbox"])
-        tp, tb = len(t_obj["point"]), len(t_obj["bbox"])
-        if (jp, jb) != (tp, tb):
+        filtered = filter_points_outside_bboxes(j_obj)
+        fnum = int(frame_id)
+        pts = store.read_points(fnum, fnum)
+        bbs = store.read_bboxes(fnum, fnum)
+        jp, jb = len(filtered["point"]), len(filtered["bbox"])
+        if (pts.shape[0], bbs.shape[0]) != (jp, jb):
             raise AssertionError(
-                f"Frame {frame_id}: JSON point/bbox=({jp},{jb}) vs txt=({tp},{tb})"
+                f"Frame {frame_id}: JSON filtered=({jp},{jb}) vs "
+                f"columnar=({pts.shape[0]},{bbs.shape[0]})"
             )
-        # Spot-check first point/bbox values if present.
         if jp > 0:
-            assert j_obj["point"][0] == t_obj["point"][0], frame_id
-        if jb > 0:
-            assert j_obj["bbox"][0] == t_obj["bbox"][0], frame_id
-
+            p0 = filtered["point"][0]
+            assert abs(pts[0, 1] - p0["id"]) < 1e-6
+            assert abs(pts[0, 2] - p0["x"]) < 1e-3
+            assert abs(pts[0, 3] - p0["y"]) < 1e-3
     print(
-        f"Verify OK: first {len(json_frames)} frame(s) match point/bbox counts and samples."
+        f"Verify OK: first {len(json_frames)} frame(s) match filtered point/bbox counts."
     )
 
 
 def run_parallel(inputs_tuple: tuple[str, str]) -> str:
-    json_file, txt_file = inputs_tuple
-    convert_json_to_txt(json_file, txt_file)
-    return txt_file
+    json_file, out_dir = inputs_tuple
+    convert_json_to_columnar(json_file, out_dir)
+    return out_dir
 
 
-def main(place) -> None:
-    source_dir = f"miru2026/edge_results/{place}"
-    save_dir = f"miru2026/data/edge/{place}"
+def convert_each_place(place_dir: str, save_dir: str) -> None:
     os.makedirs(save_dir, exist_ok=True)
+    place_name = Path(place_dir).stem
 
     inputs_list = []
-    json_files = glob.glob(os.path.join(source_dir, "*.json"))
+    json_files = sorted(glob.glob(os.path.join(place_dir, "*.json")))
     for json_file in json_files:
-        filename = os.path.basename(json_file)
-        txt_file = os.path.join(save_dir, filename.replace(".json", ".txt"))
-        inputs_list.append((json_file, txt_file))
+        video = Path(json_file).stem
+        out_dir = os.path.join(save_dir, video)
+        inputs_list.append((json_file, out_dir))
 
-    with Pool(processes=os.cpu_count()) as pool:
+    num_workers = min(os.cpu_count(), len(inputs_list))
+    with Pool(processes=num_workers) as pool:
         list(
             tqdm(
                 pool.imap_unordered(run_parallel, inputs_list),
-                desc=f"Converting {place} JSON to TXT",
-                unit="frame",
+                desc=f"Converting JSON to columnar for {place_name}",
+                unit="video",
                 total=len(inputs_list),
             )
         )
 
 
+def main(source_dir: str, save_dir: str) -> None:
+    place_dirs = [
+        d for d in glob.glob(os.path.join(source_dir, "*")) if os.path.isdir(d)
+    ]
+    for place_dir in place_dirs:
+        place_save_dir = os.path.join(save_dir, Path(place_dir).stem)
+        convert_each_place(place_dir, place_save_dir)
+
+
+def get_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source_dir", type=str, default="miru2026/edge_results")
+    parser.add_argument("--save_dir", type=str, default="miru2026/data/edge")
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    # main(place="Akarenga")
-    main(place="Chosha")
-    main(place="Kokusaibashi")
-    main(place="WorldPorters")
+    args = get_args()
+    main(args.source_dir, args.save_dir)

@@ -57,6 +57,8 @@ def run(cfg: dict[str, Any]) -> None:
             edge_config_path=cfg["edge_config_path"],
             save_root_dir=save_root_dir,
             num_samples=cfg.get("num_samples"),
+            edge_result_root_dir=cfg.get("edge_result_root_dir"),
+            profile=bool(cfg.get("profile_parts", False)),
         )
 
     if cfg["dashboard_generation"]:
