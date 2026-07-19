@@ -2,7 +2,7 @@
 
 同期済みマルチカメラ軌跡データから、全体マップ軌跡・危険度ヒートマップ・注目領域・人数/リスク時系列グラフを生成する。
 
-呼び出し元: [`vis_tool/vis_create_parts.py`](../vis_create_parts.py) の `AggPartsGenerator`。設定は [`vis_tool/config/agg_vis_config.yaml`](../config/agg_vis_config.yaml)。
+呼び出し元: [`vis_tool/vis_create_agg_parts.py`](../vis_create_agg_parts.py) の `AggPartsGenerator`。設定は [`vis_tool/config/agg_vis_config.yaml`](../config/agg_vis_config.yaml)。
 
 ---
 
@@ -311,6 +311,6 @@ place ごとに得られた `(y, x, score)` を `FocusAreaCandidate` として *
 
 ## 関連モジュール
 
-- オーケストレーション: `miru2026/run_vis.py` → `vis_tool/vis_create_parts.py`
+- オーケストレーション: `miru2026/run_vis.py` → edge / agg / graph / focus parts
 - Edge 側可視化: `vis_tool/edge/`
 - ダッシュボード合成: `vis_tool/` 配下の dashboard 関連

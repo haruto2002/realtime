@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 import yaml
 
+from .video_frame_reader import VideoFrameReader
+
 
 @dataclass
 class EdgeDrawConfig:
@@ -152,13 +154,23 @@ def draw_point_tails(
 
 
 class EdgePartsGenerator:
-    def __init__(self, config: EdgeDrawConfig | str | Path | None = None):
+    def __init__(
+        self,
+        config: EdgeDrawConfig | str | Path | None = None,
+        reader: VideoFrameReader | None = None,
+    ):
         if config is None:
             self.config = EdgeDrawConfig()
         elif isinstance(config, EdgeDrawConfig):
             self.config = config
         else:
             self.config = load_edge_draw_config(config)
+        self._reader = reader or VideoFrameReader()
+        self._owns_reader = reader is None
+
+    def close(self) -> None:
+        if self._owns_reader:
+            self._reader.close()
 
     def generate_parts(
         self,
@@ -168,15 +180,7 @@ class EdgePartsGenerator:
     ) -> np.ndarray:
         """Seek video to frame_num (1-indexed) and draw tails + latest detections."""
         config = self.config
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise ValueError(f"Failed to open video: {video_path}")
-        # edge frame_num is 1-indexed; OpenCV POS_FRAMES is 0-indexed
-        cap.set(cv2.CAP_PROP_POS_FRAMES, max(frame_num - 1, 0))
-        ret, frame = cap.read()
-        cap.release()
-        if not ret:
-            raise ValueError(f"Failed to read frame {frame_num} from {video_path}")
+        frame = self._reader.read_frame(video_path, frame_num)
 
         scale = config.scale
         if scale != 1.0:
@@ -219,18 +223,11 @@ class EdgePartsGenerator:
 
         config = self.config
         t0 = time.perf_counter()
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise ValueError(f"Failed to open video: {video_path}")
-        cap.set(cv2.CAP_PROP_POS_FRAMES, max(frame_num - 1, 0))
-        ret, frame = cap.read()
-        cap.release()
+        frame = self._reader.read_frame(video_path, frame_num)
         if profile is not None:
             profile["edge_video"] = profile.get("edge_video", 0.0) + (
                 time.perf_counter() - t0
             )
-        if not ret:
-            raise ValueError(f"Failed to read frame {frame_num} from {video_path}")
 
         t0 = time.perf_counter()
         scale = config.scale

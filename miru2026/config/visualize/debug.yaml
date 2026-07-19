@@ -1,0 +1,23 @@
+edge_parts_generation: true
+agg_parts_generation: true
+graph_parts_generation: true
+focus_parts_generation: true
+dashboard_generation: true
+video_generation: true
+
+save_root_dir: miru2026/data/debug_vis
+synced_data_dir: miru2026/data/debug_synced
+edge_result_root_dir: miru2026/data/edge
+agg_config_path: miru2026/config/visualize/style/agg_vis_config.yaml
+edge_config_path: miru2026/config/visualize/style/edge_vis_config.yaml
+dashboard_config_path: miru2026/config/visualize/style/dashboard_config.yaml
+num_samples: 50
+edge_parts_workers: 32
+agg_parts_workers: 64
+focus_parts_workers: 64
+graph_parts_workers: 32
+dashboard_workers: 64
+
+video:
+  fps: 30
+  scale: 1.0

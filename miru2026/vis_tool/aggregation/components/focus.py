@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
 from vis_tool.aggregation.components.trajectory import DrawStyle, TrackData, draw_tracks
 from vis_tool.aggregation.components.utils import MapConfig
 
@@ -298,7 +299,7 @@ class FocusAreaDrawer:
         scale = self.draw_style.scale
         out_w = max(1, int(round(roi.shape[1] * scale)))
         out_h = max(1, int(round(roi.shape[0] * scale)))
-        patch = cv2.resize(roi, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        patch = cv2.resize(roi, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
         patch = draw_tracks(
             patch,
             track_data,

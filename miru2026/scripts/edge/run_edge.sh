@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#SBATCH -p gpu2
+#SBATCH -p gpu1.2
 #SBATCH -o /homes/hnakayama/realtime/job_logs/%x-%j.out
 #SBATCH -e /homes/hnakayama/realtime/job_logs/%x-%j.out
 
@@ -13,4 +13,4 @@ uv run python miru2026/run_edge.py \
     --log_save_path miru2026/edge_results/${place}.log
 
 
-# sbatch miru2026/scripts/edge/run_edge.sh Kokusaibashi
+# sbatch miru2026/scripts/edge/run_edge.sh WorldPorters

@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Synchronize multi-camera edge results into per-timestamp JSON from a YAML config."""
+"""Sync as thin pointers: write {unix_ts}.txt with place/video/frame_num/video_path."""
 
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import shutil
-from collections import deque
+import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import yaml
 from tqdm import tqdm
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from edge_columnar import EdgeVideoStore
+
 _TS_FMT = "%Y-%m-%d %H:%M:%S"
+_META_FILENAME = "_meta.txt"
+_SYNC_HEADER = "# sync_ptr 1\n# place edge_video frame_num video_path\n"
 
 REQUIRED_KEYS = (
     "edge_result_root_dir",
@@ -32,146 +38,127 @@ REQUIRED_KEYS = (
 )
 
 
-def iter_edge_txt(txt_path: str) -> Iterator[tuple[str, dict[str, list]]]:
-    """Yield (frame_id, objects) from edge_txt without loading the whole file."""
-    frame_id: str | None = None
-    objects: dict[str, list] | None = None
-    mode: str | None = None  # "point" | "bbox"
-
-    with open(txt_path, "r", encoding="utf-8") as f:
-        for raw in f:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-
-            parts = line.split()
-            tag = parts[0]
-
-            if tag == "F":
-                if frame_id is not None and objects is not None:
-                    yield frame_id, objects
-                frame_id = parts[1]
-                objects = {"point": [], "bbox": []}
-                mode = None
-            elif tag == "P":
-                mode = "point"
-            elif tag == "B":
-                mode = "bbox"
-            else:
-                if frame_id is None or objects is None or mode is None:
-                    raise ValueError(f"Unexpected data line before header: {line}")
-                if mode == "point":
-                    obj_id, x, y = parts
-                    objects["point"].append(
-                        {"id": int(obj_id), "x": float(x), "y": float(y)}
-                    )
-                else:
-                    obj_id, x1, y1, x2, y2 = parts
-                    objects["bbox"].append(
-                        {
-                            "id": int(obj_id),
-                            "x1": float(x1),
-                            "y1": float(y1),
-                            "x2": float(x2),
-                            "y2": float(y2),
-                        }
-                    )
-
-    if frame_id is not None and objects is not None:
-        yield frame_id, objects
-
-
-def filter_points_outside_bboxes(objects: dict) -> dict:
-    """Drop points that lie inside any bbox (inclusive bounds). Bboxes unchanged."""
-    bboxes = objects.get("bbox", [])
-    points = objects.get("point", [])
-    if not bboxes or not points:
-        return objects
-
-    filtered_points = []
-    for p in points:
-        x, y = p["x"], p["y"]
-        inside = False
-        for b in bboxes:
-            if b["x1"] <= x <= b["x2"] and b["y1"] <= y <= b["y2"]:
-                inside = True
-                break
-        if not inside:
-            filtered_points.append(p)
-
-    return {"point": filtered_points, "bbox": bboxes}
-
-
 def _to_epoch(ts) -> float:
-    """Accept an epoch number or a 'YYYY-MM-DD HH:MM:SS' string and return
-    epoch seconds as a float."""
     if isinstance(ts, (int, float)):
         return float(ts)
     return datetime.strptime(ts, _TS_FMT).timestamp()
 
 
-def get_start_video_index(timestamp_data, start_timestamp):
-    sorted_timestamp_data = sorted(timestamp_data.items(), key=lambda x: x[0])
-    for idx, (video_name, video_data) in enumerate(sorted_timestamp_data):
-        if _to_epoch(video_data["creation_time"]) >= _to_epoch(start_timestamp):
-            return max(idx - 1, 0)
-    raise ValueError(
-        f"Start timestamp {start_timestamp} is over the last timestamp in timestamp data"
-    )
+def frame_timestamp(video_start: float, fps: float, frame_num: int) -> float:
+    return video_start + (frame_num - 1) / fps
 
 
-def get_synced_data(
-    edge_result_dir,
-    timestamp_file,
-    start_timestamp,
-    end_timestamp,
-    sync_freq_sec,
-    buffer_num,
+@dataclass
+class VideoInfo:
+    name: str
+    edge_dir: str
+    video_path: str
+    start: float
+    fps: float
+    duration: float
+    nframes: int = 0
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+
+def load_videos(
+    edge_result_dir: str,
+    timestamp_data: dict,
     place: str,
     video_root: str,
-):
-    edge_result_files = sorted(list(glob.glob(os.path.join(edge_result_dir, "*.txt"))))
+    start_epoch: float,
+) -> list[VideoInfo]:
+    """Videos sorted by name, including one before start for buffer warmup."""
+    root = Path(edge_result_dir)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Edge result directory does not exist: {edge_result_dir}")
 
-    with open(timestamp_file, "r", encoding="utf-8") as f:
-        timestamp_data = json.load(f)
+    videos: list[VideoInfo] = []
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        name = child.name
+        if name not in timestamp_data:
+            continue
+        if not (child / "point.idx.bin").is_file():
+            continue
+        meta = timestamp_data[name]
+        store = EdgeVideoStore.open(child)
+        videos.append(
+            VideoInfo(
+                name=name,
+                edge_dir=str(child),
+                video_path=os.path.join(video_root, place, f"{name}.MOV"),
+                start=_to_epoch(meta["creation_time"]),
+                fps=float(meta["fps"]),
+                duration=float(meta["duration"]),
+                nframes=store.nframes,
+            )
+        )
+    if not videos:
+        return []
 
-    start_video_index = get_start_video_index(timestamp_data, start_timestamp)
+    start_idx = None
+    for idx, v in enumerate(videos):
+        if v.start >= start_epoch:
+            start_idx = max(idx - 1, 0)
+            break
+    if start_idx is None:
+        raise ValueError(
+            "Start timestamp is over the last timestamp in timestamp data"
+        )
+    return videos[start_idx:]
 
-    start_epoch = _to_epoch(start_timestamp)
-    end_epoch = _to_epoch(end_timestamp)
-    total_sync_count = max(0, int((end_epoch - start_epoch) / sync_freq_sec))
 
-    target_timestamp = start_epoch
-    synced_data = {}
-    buffer = deque(maxlen=buffer_num)
+def assign_sync_frames(
+    videos: list[VideoInfo],
+    start_epoch: float,
+    end_epoch: float,
+    sync_freq_sec: float,
+    max_sync_gap_sec: float = 0.5,
+) -> list[tuple[float, int, int]]:
+    """Return list of (target, video_index, frame_num).
 
-    progress_bar = tqdm(
-        total=total_sync_count,
-        desc=f"Syncing ({os.path.basename(edge_result_dir)})",
-    )
+    Only assigns when frame_timestamp - target <= max_sync_gap_sec.
+    Targets that cannot be met within the gap are skipped.
+    """
+    assignments: list[tuple[float, int, int]] = []
+    target = start_epoch
+    for vi, video in enumerate(videos):
+        if target > end_epoch:
+            break
+        for frame_num in range(1, video.nframes + 1):
+            ts = frame_timestamp(video.start, video.fps, frame_num)
+            # Skip targets this frame cannot satisfy (early abort for those targets).
+            while target <= end_epoch and ts > target + max_sync_gap_sec:
+                target += sync_freq_sec
+            if target > end_epoch or ts > end_epoch:
+                return assignments
+            if ts > target:
+                assignments.append((target, vi, frame_num))
+                target += sync_freq_sec
+    return assignments
 
-    for edge_result_file in edge_result_files[start_video_index:]:
-        video_name = edge_result_file.split("/")[-1].split(".")[0]
-        video_path = os.path.join(video_root, place, f"{video_name}.MOV")
-        video_start_timestamp = _to_epoch(timestamp_data[video_name]["creation_time"])
-        video_fps = timestamp_data[video_name]["fps"]
-        for frame_num, objects in iter_edge_txt(edge_result_file):
-            objects = filter_points_outside_bboxes(objects)
-            buffer.append({"objects": objects})
-            timestamp = video_start_timestamp + (int(frame_num) - 1) / video_fps
-            if timestamp > target_timestamp:
-                synced_data[target_timestamp] = {
-                    "video_path": video_path,
-                    "frame_num": int(frame_num),
-                    "frames": list(buffer),
-                }
-                progress_bar.update(1)
-                target_timestamp += sync_freq_sec
-            if timestamp > end_epoch:
-                progress_bar.close()
-                return synced_data
-    progress_bar.close()
-    return synced_data
+
+def write_meta(
+    output_dir: str,
+    buffer_num: int,
+    sync_freq_sec: int,
+    edge_result_root_dir: str,
+    places: list[str],
+) -> None:
+    path = Path(output_dir) / _META_FILENAME
+    lines = [
+        "format_version: 1",
+        f"buffer_num: {int(buffer_num)}",
+        f"sync_freq_sec: {int(sync_freq_sec)}",
+        f"edge_result_root_dir: {edge_result_root_dir}",
+        "places: " + ",".join(places),
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def run_sync(
@@ -185,6 +172,7 @@ def run_sync(
     places: list[str],
     video_root: str,
     remove_existing_output: bool = False,
+    max_sync_gap_sec: float = 0.5,
 ) -> None:
     out_path = Path(output_dir)
     if out_path.exists():
@@ -197,37 +185,60 @@ def run_sync(
             )
     out_path.mkdir(parents=True, exist_ok=True)
 
-    synced_data_dict = {}
+    start_epoch = _to_epoch(start_timestamp)
+    end_epoch = _to_epoch(end_timestamp)
+
+    # place -> list of (target, video_name, frame_num, video_path)
+    place_rows: dict[str, list[tuple[float, str, int, str]]] = {}
+    all_targets: set[float] = set()
+
     for place in places:
         edge_result_dir = os.path.join(edge_result_root_dir, place)
         timestamp_file = os.path.join(timestamp_dir, f"{place}.json")
-        assert os.path.exists(edge_result_dir), (
-            f"Edge result directory does not exist: {edge_result_dir}"
+        with open(timestamp_file, "r", encoding="utf-8") as f:
+            timestamp_data = json.load(f)
+        videos = load_videos(
+            edge_result_dir, timestamp_data, place, video_root, start_epoch
         )
-        place_synced_data = get_synced_data(
-            edge_result_dir,
-            timestamp_file,
-            start_timestamp,
-            end_timestamp,
-            sync_freq_sec,
-            buffer_num,
-            place=place,
-            video_root=video_root,
+        videos = [v for v in videos if v.start <= end_epoch]
+        assignments = assign_sync_frames(
+            videos,
+            start_epoch,
+            end_epoch,
+            float(sync_freq_sec),
+            max_sync_gap_sec=max_sync_gap_sec,
         )
-        synced_data_dict[place] = place_synced_data
+        rows: list[tuple[float, str, int, str]] = []
+        for target, vi, frame_num in assignments:
+            v = videos[vi]
+            rows.append((target, v.name, int(frame_num), v.video_path))
+            all_targets.add(target)
+        place_rows[place] = rows
+        print(f"{place}: {len(rows)} sync pointers")
 
-    sync_timestamp_list = set().union(
-        *[set(synced_data_dict[place].keys()) for place in synced_data_dict.keys()]
+    write_meta(
+        output_dir,
+        buffer_num=buffer_num,
+        sync_freq_sec=sync_freq_sec,
+        edge_result_root_dir=edge_result_root_dir,
+        places=places,
     )
 
-    for timestamp in tqdm(sync_timestamp_list, desc="Aggregating synced data"):
-        global_synced_data = {
-            place: synced_data_dict[place][timestamp]
-            for place in synced_data_dict.keys()
-            if timestamp in synced_data_dict[place]
-        }
-        with open(os.path.join(output_dir, f"{int(timestamp)}.json"), "w") as f:
-            json.dump(global_synced_data, f, indent=4)
+    # Index rows by timestamp for O(1) gather.
+    by_ts: dict[float, list[tuple[str, str, int, str]]] = {t: [] for t in all_targets}
+    for place, rows in place_rows.items():
+        for target, video_name, frame_num, video_path in rows:
+            by_ts[target].append((place, video_name, frame_num, video_path))
+
+    for target in tqdm(sorted(all_targets), desc="Writing sync pointers"):
+        lines = [_SYNC_HEADER]
+        for place, video_name, frame_num, video_path in by_ts[target]:
+            # video_path last so spaces in path are preserved via maxsplit.
+            lines.append(f"{place} {video_name} {frame_num} {video_path}\n")
+        out_file = out_path / f"{int(target)}.txt"
+        out_file.write_text("".join(lines), encoding="utf-8")
+
+    print(f"Wrote {len(all_targets)} sync pointer files under {output_dir}")
 
 
 def load_config(config_path: str) -> dict[str, Any]:
@@ -258,12 +269,13 @@ def run(cfg: dict[str, Any]) -> None:
         places=list(cfg["places"]),
         video_root=cfg["video_root"],
         remove_existing_output=bool(cfg["remove_existing_output"]),
+        max_sync_gap_sec=float(cfg.get("max_sync_gap_sec", 0.5)),
     )
 
 
 def get_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run synchronization pipeline from YAML"
+        description="Pointer-based sync: write per-timestamp place/video/frame refs"
     )
     parser.add_argument("--config", type=str, required=True, help="Path to sync YAML")
     return parser.parse_args()

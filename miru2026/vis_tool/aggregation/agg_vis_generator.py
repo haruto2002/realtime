@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import yaml
 from vis_tool.aggregation.components.focus import FocusAreaDrawer, FocusAreaSelector
-from vis_tool.aggregation.components.graph import GraphGenerator
 from vis_tool.aggregation.components.risk import CrowdRiskScore
 from vis_tool.aggregation.components.risk_vis import HeatmapDisplayer
 from vis_tool.aggregation.components.trajectory import (
@@ -118,6 +117,8 @@ def load_agg_vis_config(path: str | Path) -> AggVisConfig:
 
 
 class AggPartsGenerator:
+    """Core aggregation: trajectory / risk / heatmap (no graph, no focus)."""
+
     def __init__(self, config: AggVisConfig | str | Path):
         if not isinstance(config, AggVisConfig):
             config = load_agg_vis_config(config)
@@ -155,9 +156,175 @@ class AggPartsGenerator:
             heatmap.resize_method,
         )
 
-        self.graph_generator = self._set_graph_generator()
+    def _set_trajectory_displayer(
+        self,
+        map_img_file: str,
+        map_config_dict: dict[str, MapConfig],
+        map_draw_style: DrawStyle,
+    ) -> tuple[MapDisplayer, float]:
+        trajectory_displayer = MapDisplayer(
+            path2all_map=map_img_file,
+            map_config_dict=map_config_dict,
+            main_draw_style=map_draw_style,
+        )
+        return trajectory_displayer, map_draw_style.scale
+
+    def _set_risk_scorer(
+        self, vec_span: int = 10, grid_size: int = 5, R: float = 10, mode: str = "crs++"
+    ) -> dict[str, CrowdRiskScore]:
+        return {
+            place: CrowdRiskScore(
+                map_config=self.map_config_dict[place],
+                vec_span=vec_span,
+                grid_size=grid_size,
+                R=R,
+                mode=mode,
+            )
+            for place in self.places
+        }
+
+    def _set_heatmap_displayer(
+        self,
+        grid_size: int = 5,
+        max_score: float = 10**-5,
+        min_score: float = 0.0,
+        resize_method: str = "nearest",
+    ) -> dict[str, HeatmapDisplayer]:
+        return {
+            place: HeatmapDisplayer(
+                grid_size=grid_size,
+                max_score=max_score,
+                min_score=min_score,
+                resize_method=resize_method,
+            )
+            for place in self.places
+        }
+
+    def generate_core_from_windows(
+        self, windows: dict, profile: dict | None = None
+    ) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], dict[str, int]]:
+        """Return trajectory_base, heatmap_base dict, crs dict, num_people dict."""
+        import time
+
+        array_input = {place: (w.points, w.bboxes) for place, w in windows.items()}
+        t0 = time.perf_counter()
+        track_data_dict = self.track_preparer.set_track_data_from_arrays(array_input)
+        if profile is not None:
+            profile["agg_track"] = profile.get("agg_track", 0.0) + (
+                time.perf_counter() - t0
+            )
+        return self._generate_core_from_tracks(track_data_dict, profile=profile)
+
+    def generate_core_from_json_data(
+        self, data: dict, profile: dict | None = None
+    ) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], dict[str, int]]:
+        import time
+
+        track_input = {
+            place: (
+                place_data["frames"]
+                if isinstance(place_data, dict) and "frames" in place_data
+                else place_data
+            )
+            for place, place_data in data.items()
+        }
+        t0 = time.perf_counter()
+        track_data_dict = self.track_preparer.set_track_data(track_input)
+        if profile is not None:
+            profile["agg_track"] = profile.get("agg_track", 0.0) + (
+                time.perf_counter() - t0
+            )
+        return self._generate_core_from_tracks(track_data_dict, profile=profile)
+
+    def _generate_core_from_tracks(
+        self, track_data_dict, profile: dict | None = None
+    ):
+        import time
+
+        def _add(key: str, start: float) -> None:
+            if profile is not None:
+                profile[key] = profile.get(key, 0.0) + (time.perf_counter() - start)
+
+        t0 = time.perf_counter()
+        trajectory_img, place_trajectory_img_dict = self._draw_trajectory(
+            track_data_dict
+        )
+        _add("agg_trajectory", t0)
+
+        t0 = time.perf_counter()
+        crs_map_dict = self._calc_risk_score(track_data_dict)
+        _add("agg_risk", t0)
+
+        t0 = time.perf_counter()
+        heatmap_img_dict = self._draw_risk_heatmap(
+            crs_map_dict,
+            place_trajectory_img_dict,
+        )
+        _add("agg_heatmap", t0)
+
+        num_people_dict = {
+            place: len(track_data["point"])
+            for place, track_data in track_data_dict.items()
+        }
+        return trajectory_img, heatmap_img_dict, crs_map_dict, num_people_dict
+
+    def _draw_trajectory(self, track_data_dict: dict[str, TrackData]):
+        trajectory_img = self.trajectory_displayer.draw(track_data_dict)
+        place_trajectory_img_dict = self.trajectory_displayer.crop_places(
+            trajectory_img
+        )
+        return trajectory_img, place_trajectory_img_dict
+
+    def _calc_risk_score(self, track_data_dict: dict[str, TrackData]):
+        crs_map_dict = {}
+        for place, track_data in track_data_dict.items():
+            scorer = self.risk_scorer_dict[place]
+            crs_map = scorer.run(track_data["point"])
+            crs_map = np.clip(crs_map, 0, None)
+            crs_map_dict[place] = crs_map
+        return crs_map_dict
+
+    def _draw_risk_heatmap(
+        self,
+        crs_map_dict: dict[str, np.ndarray],
+        place_trajectory_img_dict: dict[str, np.ndarray],
+    ):
+        heatmap_img_dict = {}
+        for place, crs_map in crs_map_dict.items():
+            heatmap_displayer = self.heatmap_displayer_dict[place]
+            back_img = place_trajectory_img_dict[place]
+            heatmap_img_dict[place] = heatmap_displayer.draw_heatmap(back_img, crs_map)
+        return heatmap_img_dict
+
+
+class FocusPartsGenerator:
+    """Stateful focus selection/drawing across timestamps."""
+
+    def __init__(self, config: AggVisConfig | str | Path):
+        if not isinstance(config, AggVisConfig):
+            config = load_agg_vis_config(config)
+        self.config = config
+        self.places = config.places
+        self.map_config_dict = {
+            place: load_map_config(Path(config.map_config_dir) / f"{place}.yaml")
+            for place in config.places
+        }
+        ground_region_path = Path(config.map_config_dir).parent / "ground_region.txt"
+        region_polygon = load_ground_region(ground_region_path)
+        self.track_preparer = TrackPreparer(
+            self.map_config_dict, region_polygon=region_polygon
+        )
+
+        map_draw_style = config.map_draw_style
+        trajectory_displayer = MapDisplayer(
+            path2all_map=config.map_img_file,
+            map_config_dict=self.map_config_dict,
+            main_draw_style=map_draw_style,
+        )
+        self.img_scale = map_draw_style.scale
 
         focus = config.focus
+        risk = config.risk
         if len(focus.colors) != focus.top_k:
             raise ValueError(
                 f"focus.colors length must be equal to focus.top_k, "
@@ -181,152 +348,56 @@ class AggPartsGenerator:
             map_config_dict=self.map_config_dict,
             line_width_on_each_map=focus.line_width_on_each_map,
             line_width_on_all_maps=focus.line_width_on_all_maps,
-            all_map_img=self.trajectory_displayer.all_map_img_native,
+            all_map_img=trajectory_displayer.all_map_img_native,
             draw_style=focus.draw_style,
         )
-
         self.focus_area_update_frequency = focus.update_frequency
-        self.accumulated_risk_score_map_dict = {}
+        self.accumulated_risk_score_map_dict: dict[str, np.ndarray] = {}
         self.current_frame_num = 0
         self.focus_areas = []
 
-    def _set_trajectory_displayer(
+    def draw_with_focus_areas(
         self,
-        map_img_file: str,
-        map_config_dict: dict[str, MapConfig],
-        map_draw_style: DrawStyle,
-    ) -> MapDisplayer:
-        trajectory_displayer = MapDisplayer(
-            path2all_map=map_img_file,
-            map_config_dict=map_config_dict,
-            main_draw_style=map_draw_style,
-        )
-        img_scale = map_draw_style.scale
-        return trajectory_displayer, img_scale
-
-    def _set_risk_scorer(
-        self, vec_span: int = 10, grid_size: int = 5, R: float = 10, mode: str = "crs++"
-    ) -> dict[str, CrowdRiskScore]:
-        risk_scorer_dict = {
-            place: CrowdRiskScore(
-                map_config=self.map_config_dict[place],
-                vec_span=vec_span,
-                grid_size=grid_size,
-                R=R,
-                mode=mode,
+        focus_areas: list,
+        trajectory_base: np.ndarray,
+        heatmap_base_dict: dict[str, np.ndarray],
+        track_data_dict: dict[str, TrackData],
+        present_places: set[str] | None = None,
+    ):
+        """Draw using precomputed focus areas (no accumulation/selection)."""
+        if present_places is not None:
+            focus_areas = [fa for fa in focus_areas if fa.place in present_places]
+        trajectory_img, focus_area_outputs = (
+            self.focus_area_drawer.draw_focus_areas_on_all_place(
+                focus_areas,
+                trajectory_base,
+                track_data_dict,
             )
-            for place in self.places
-        }
-        return risk_scorer_dict
+        )
+        heatmap_img_dict = self.focus_area_drawer.draw_focus_areas_on_each_place(
+            focus_areas,
+            heatmap_base_dict,
+        )
+        return trajectory_img, heatmap_img_dict, focus_area_outputs
 
-    def _set_heatmap_displayer(
+    def process_timestamp(
         self,
-        grid_size: int = 5,
-        max_score: float = 10**-5,
-        min_score: float = 0.0,
-        resize_method: str = "nearest",
-    ) -> dict[str, HeatmapDisplayer]:
-        heatmap_displayer_dict = {
-            place: HeatmapDisplayer(
-                grid_size=grid_size,
-                max_score=max_score,
-                min_score=min_score,
-                resize_method=resize_method,
-            )
-            for place in self.places
-        }
-        return heatmap_displayer_dict
-
-    def _set_graph_generator(self) -> GraphGenerator:
-        graph_generator = GraphGenerator()
-        return graph_generator
-
-    def generate_parts_from_windows(
-        self, windows: dict, timestamp: float, profile: dict | None = None
+        crs_map_dict: dict[str, np.ndarray],
+        trajectory_base: np.ndarray,
+        heatmap_base_dict: dict[str, np.ndarray],
+        track_data_dict: dict[str, TrackData],
     ):
-        """windows: place -> PlaceFrameWindow (or object with .points/.bboxes)."""
-        import time
-
-        array_input = {
-            place: (w.points, w.bboxes) for place, w in windows.items()
-        }
+        """Legacy sequential path: accumulate/select then draw for one timestamp."""
         self.current_frame_num += 1
-        t0 = time.perf_counter()
-        track_data_dict = self.track_preparer.set_track_data_from_arrays(array_input)
-        if profile is not None:
-            profile["agg_track"] = profile.get("agg_track", 0.0) + (
-                time.perf_counter() - t0
-            )
-        return self._generate_parts_from_tracks(
-            track_data_dict, timestamp, profile=profile
-        )
+        present_places = set(crs_map_dict.keys())
 
-    def generate_parts(self, data, timestamp: float, profile: dict | None = None):
-        import time
-
-        self.current_frame_num += 1
-        # 新 synced 形式 ({video_path, frame_num, frames}) と旧 list 形式の両方を受け付ける
-        track_input = {
-            place: (
-                place_data["frames"]
-                if isinstance(place_data, dict) and "frames" in place_data
-                else place_data
-            )
-            for place, place_data in data.items()
-        }
-        t0 = time.perf_counter()
-        track_data_dict = self.track_preparer.set_track_data(track_input)
-        if profile is not None:
-            profile["agg_track"] = profile.get("agg_track", 0.0) + (
-                time.perf_counter() - t0
-            )
-        return self._generate_parts_from_tracks(
-            track_data_dict, timestamp, profile=profile
-        )
-
-    def _generate_parts_from_tracks(
-        self, track_data_dict, timestamp: float, profile: dict | None = None
-    ):
-        import time
-
-        present_places = set(track_data_dict.keys())
-
-        def _add(key: str, start: float) -> None:
-            if profile is not None:
-                profile[key] = profile.get(key, 0.0) + (time.perf_counter() - start)
-
-        t0 = time.perf_counter()
-        trajectory_img, place_trajectory_img_dict = self._draw_trajectory(
-            track_data_dict
-        )
-        _add("agg_trajectory", t0)
-
-        t0 = time.perf_counter()
-        crs_map_dict = self._calc_risk_score(track_data_dict)
-        _add("agg_risk", t0)
-
-        t0 = time.perf_counter()
-        heatmap_img_dict = self._draw_risk_heatmap(
-            crs_map_dict,
-            place_trajectory_img_dict,
-        )
-        _add("agg_heatmap", t0)
-
-        t0 = time.perf_counter()
-        num_people_dict = {
-            place: len(track_data["point"])
-            for place, track_data in track_data_dict.items()
-        }
-        self.graph_generator.update(timestamp, num_people_dict, crs_map_dict)
-        graph_img_dict = self.graph_generator.generate_graph_imgs()
-        _add("agg_graph", t0)
-
-        t0 = time.perf_counter()
         for place, crs_map in crs_map_dict.items():
             if place not in self.accumulated_risk_score_map_dict:
-                self.accumulated_risk_score_map_dict[place] = crs_map
+                self.accumulated_risk_score_map_dict[place] = crs_map.copy()
             else:
-                self.accumulated_risk_score_map_dict[place] += crs_map
+                self.accumulated_risk_score_map_dict[place] = (
+                    self.accumulated_risk_score_map_dict[place] + crs_map
+                )
 
         if self.current_frame_num % self.focus_area_update_frequency == 1:
             candidate_maps = {
@@ -337,60 +408,10 @@ class AggPartsGenerator:
             self.focus_areas = self.focus_area_selector.select_topk(candidate_maps)
             self.accumulated_risk_score_map_dict = {}
 
-        self.focus_areas = [
-            fa for fa in self.focus_areas if fa.place in present_places
-        ]
-
-        trajectory_img_with_focus_areas, focus_area_outputs = (
-            self.focus_area_drawer.draw_focus_areas_on_all_place(
-                self.focus_areas,
-                trajectory_img,
-                track_data_dict,
-            )
+        return self.draw_with_focus_areas(
+            self.focus_areas,
+            trajectory_base,
+            heatmap_base_dict,
+            track_data_dict,
+            present_places=present_places,
         )
-        heatmap_img_dict_with_focus_areas = (
-            self.focus_area_drawer.draw_focus_areas_on_each_place(
-                self.focus_areas,
-                heatmap_img_dict,
-            )
-        )
-        _add("agg_focus", t0)
-
-        return (
-            trajectory_img_with_focus_areas,
-            heatmap_img_dict_with_focus_areas,
-            focus_area_outputs,
-            graph_img_dict,
-        )
-
-    def _draw_trajectory(self, track_data_dict: dict[str, TrackData]):
-        trajectory_img = self.trajectory_displayer.draw(track_data_dict)
-        place_trajectory_img_dict = self.trajectory_displayer.crop_places(
-            trajectory_img
-        )
-        return trajectory_img, place_trajectory_img_dict
-
-    def _calc_risk_score(
-        self,
-        track_data_dict: dict[str, TrackData],
-    ):
-        crs_map_dict = {}
-        for place, track_data in track_data_dict.items():
-            scorer = self.risk_scorer_dict[place]
-            crs_map = scorer.run(track_data["point"])
-            crs_map = np.clip(crs_map, 0, None)
-            crs_map_dict[place] = crs_map
-        return crs_map_dict
-
-    def _draw_risk_heatmap(
-        self,
-        crs_map_dict: dict[str, np.ndarray],
-        place_trajectory_img_dict: dict[str, np.ndarray],
-    ):
-        heatmap_img_dict = {}
-        for place, crs_map in crs_map_dict.items():
-            heatmap_displayer = self.heatmap_displayer_dict[place]
-            back_img = place_trajectory_img_dict[place]
-            output_img = heatmap_displayer.draw_heatmap(back_img, crs_map)
-            heatmap_img_dict[place] = output_img
-        return heatmap_img_dict

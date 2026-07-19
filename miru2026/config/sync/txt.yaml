@@ -3,8 +3,10 @@ timestamp_dir: miru2026/timestamp_data
 start_timestamp: "2025-08-04 16:10:00"
 end_timestamp: "2025-08-04 17:30:00"
 sync_freq_sec: 1
+max_sync_gap_sec: 0.5
 buffer_num: 15
 output_dir: miru2026/data/tmp_synced
+# output_dir: miru2026/data/debug_synced
 remove_existing_output: true
 
 places:

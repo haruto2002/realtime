@@ -118,23 +118,27 @@ uv run python miru2026/run_vis.py --config miru2026/config/visualize/tmp.yaml
 
 ### 処理の流れ
 
-1. **parts** — synced JSON から `trajectory` / `heatmap` / `graph` / `edge` / `topK` を `frames/{ts}/parts/` に保存  
-2. **dashboard** — parts を 1 枚の `frames/{ts}/dashboard.jpg` に合成  
-3. **video** — dashboard 列から `video.mp4` を作成  
+1. **edge parts** — sync ポインタから `edge_{place}` を保存  
+2. **agg parts** — `trajectory_base` / `heatmap_base_*` / `crs_*.npy` / `metrics.json`（timestamp 並列可）  
+3. **graph parts** — metrics 系列から `graph_{place}`（時系列直列）  
+4. **focus parts** — crs 累積から `trajectory_img` / `heatmap_img_*` / `topXX`  
+5. **dashboard** — parts を 1 枚の `frames/{ts}/dashboard.jpg` に合成  
+6. **video** — dashboard 列から `video.mp4` を作成  
 
-`parts_generation: true` のとき、再実行前に `save_root_dir/frames` をクリアする（古い時刻の混入防止）。
+`edge_parts_generation` または `agg_parts_generation` が true のときだけ、再実行前に `save_root_dir/frames` をクリアする（graph/focus 単独再実行を壊さない）。
 
 ### パイプライン設定（`config/visualize/*.yaml`）
 
 | キー | 意味 |
 |------|------|
-| `parts_generation` / `dashboard_generation` / `video_generation` | 各段の ON/OFF |
-| `synced_data_dir` | 同期 JSON ディレクトリ |
+| `edge_parts_generation` / `agg_parts_generation` / `graph_parts_generation` / `focus_parts_generation` / `dashboard_generation` / `video_generation` | 各段の ON/OFF |
+| `synced_data_dir` | 同期データディレクトリ |
 | `save_root_dir` | 可視化出力ルート |
 | `agg_config_path` | 軌跡・リスク・focus など |
 | `edge_config_path` | カメラ画像上の描画 |
 | `dashboard_config_path` | ダッシュボードレイアウト |
 | `num_samples` | 先頭 N 件のみ（`null` で全件） |
+| `edge_parts_workers` / `agg_parts_workers` | 並列ワーカー数 |
 | `video.fps` / `video.scale` | 動画出力 |
 
 ### 描画スタイル（`vis_tool/config/`）
@@ -150,7 +154,10 @@ focus の topK は **現フレームに存在する place** だけを候補に�
 段階だけ個別に回す場合:
 
 ```bash
-uv run python miru2026/vis_tool/vis_create_parts.py --num_samples 10
+uv run python miru2026/vis_tool/vis_create_edge_parts.py --num_samples 10
+uv run python miru2026/vis_tool/vis_create_agg_parts.py --num_samples 10
+uv run python miru2026/vis_tool/vis_create_graph_parts.py --num_samples 10
+uv run python miru2026/vis_tool/vis_create_focus_parts.py --num_samples 10
 uv run python miru2026/vis_tool/vis_create_dashboard.py
 uv run python miru2026/vis_tool/vis_create_video.py
 ```

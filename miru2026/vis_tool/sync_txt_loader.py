@@ -193,22 +193,68 @@ class SyncEdgeLoader:
         self._videos[place] = videos
         self._nframes[place] = nframes
 
+    def load_place_window(
+        self,
+        place: str,
+        edge_video: str,
+        frame_num: int,
+        video_path: str,
+    ) -> PlaceFrameWindow:
+        """Load a single place window from sync pointer fields."""
+        self._ensure_place(place)
+        videos = self._videos[place]
+        nframes_of = self._nframes[place]
+        refs = _collect_frame_refs(
+            videos, edge_video, int(frame_num), self.buffer_num, nframes_of
+        )
+        points, bboxes = _read_refs_as_arrays(self.edge_root, place, refs)
+        return PlaceFrameWindow(
+            place=place,
+            video_path=video_path,
+            frame_num=int(frame_num),
+            points=points,
+            bboxes=bboxes,
+        )
+
     def load_timestamp_file(self, path: Path) -> dict[str, PlaceFrameWindow]:
         rows = parse_sync_pointer_file(path)
         windows: dict[str, PlaceFrameWindow] = {}
         for place, edge_video, frame_num, video_path in rows:
-            self._ensure_place(place)
-            videos = self._videos[place]
-            nframes_of = self._nframes[place]
-            refs = _collect_frame_refs(
-                videos, edge_video, frame_num, self.buffer_num, nframes_of
-            )
-            points, bboxes = _read_refs_as_arrays(self.edge_root, place, refs)
-            windows[place] = PlaceFrameWindow(
-                place=place,
-                video_path=video_path,
-                frame_num=int(frame_num),
-                points=points,
-                bboxes=bboxes,
+            windows[place] = self.load_place_window(
+                place, edge_video, frame_num, video_path
             )
         return windows
+
+
+@dataclass(frozen=True)
+class MovScheduleItem:
+    ts_stem: str
+    place: str
+    edge_video: str
+    frame_num: int
+    video_path: str
+
+
+def build_mov_schedules(
+    sync_files: list[Path],
+) -> dict[tuple[str, str], list[MovScheduleItem]]:
+    """Group sync pointers by (place, edge_video), sorted by frame then ts."""
+    schedules: dict[tuple[str, str], list[MovScheduleItem]] = {}
+    for sync_file in sync_files:
+        ts_stem = sync_file.stem
+        for place, edge_video, frame_num, video_path in parse_sync_pointer_file(
+            sync_file
+        ):
+            key = (place, edge_video)
+            schedules.setdefault(key, []).append(
+                MovScheduleItem(
+                    ts_stem=ts_stem,
+                    place=place,
+                    edge_video=edge_video,
+                    frame_num=int(frame_num),
+                    video_path=video_path,
+                )
+            )
+    for key, items in schedules.items():
+        items.sort(key=lambda x: (x.frame_num, x.ts_stem))
+    return schedules

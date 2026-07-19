@@ -7,11 +7,9 @@ map_draw_style:
   point_style:
     head_radius: 10
     trail_radius: 4
-    # head_radius: 5
-    # trail_radius: 2
   box_style:
-    rect_width: 50
-    rect_height: 25
+    rect_width: 25
+    rect_height: 50
     line_thickness: 4
   map_border_style:
     draw: true
@@ -19,15 +17,12 @@ map_draw_style:
     thickness: 10
 
 risk:
-  # grid_size: 2
   grid_size: 5
   vec_span: 10
-  # R: 5
   R: 10
   mode: crs++
 
 heatmap:
-  # max_score: 2.0e-5
   max_score: 1.0e-5
   min_score: 0.0
   resize_method: nearest
@@ -47,7 +42,7 @@ focus:
   top_k: 3
   margin_scale: 1.5
   iou_thresh: 0.0
-  update_frequency: 3 # aggregation時のsync間隔が1sなので、3sで1回更新
+  update_frequency: 30 # aggregation時のsync間隔が1sなので、30sで1回更新
   suppress_across_places: false
   colors:
     - [0, 0, 255]
